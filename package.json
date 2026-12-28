@@ -11,11 +11,6 @@
     "clean": "rm -rf dist server.js",
     "test": "node --import tsx --test \"src/**/*.test.ts\" \"server/**/*.test.ts\" firestore.rules.test.ts",
     "test:core": "node --import tsx --test \"src/mahjong-core/**/*.test.ts\" src/shared/mahjongRules.test.ts server/engineParity.test.ts server/roomManager.test.ts",
-    "table:m12": "node scripts/nanikiru/table.ts",
-    "bench:m13": "node scripts/nanikiru/benchmark.ts",
-    "export:m15": "node scripts/nanikiru/export.ts",
-    "eval:onnx": "node scripts/nanikiru/eval.ts",
-    "arena": "node scripts/nanikiru/arena.ts",
     "lint": "tsc --noEmit"
   },
   "dependencies": {

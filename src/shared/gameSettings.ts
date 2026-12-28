@@ -23,12 +23,12 @@ export interface GameSettings {
 }
 
 const STORAGE_KEY = 'yuelu_teahouse_settings_v1';
-const SETTINGS_VERSION = 4;
-// 各开关的迁移版本：早于该版本的存档按新默认值打开一次，之后尊重玩家自己的选择
+const SETTINGS_VERSION = 5;
+// 各开关的迁移版本：早于该版本的存档按新默认值迁移一次，之后尊重玩家自己的选择
 const TING_HELPER_VERSION = 2;
 const DISCARD_PREVIEW_VERSION = 3;
 const CAMERA_25D_VERSION = 4;
-const IS_DEV_ENV = Boolean((import.meta as { env?: { DEV?: boolean } }).env?.DEV);
+const PERF_OVERLAY_OFF_VERSION = 5;
 
 /** 根据当前设备性能智能选择首开画质，均衡档兼顾高清手牌与 60 帧流畅度。 */
 export function detectRecommendedQuality(): GraphicsQuality {
@@ -55,22 +55,14 @@ export const DEFAULT_GAME_SETTINGS: GameSettings = {
   animationsEnabled: true,
   cameraPreset: 'table25d',
   tileBackStyle: 'jade',
-  showPerfOverlay: IS_DEV_ENV,
+  showPerfOverlay: false,
 };
 
 const VALID_QUALITY = new Set<GraphicsQuality>(['low', 'medium', 'high']);
 const VALID_HAND_SCALE = new Set<HandScalePreset>(['compact', 'standard', 'large']);
 const VALID_DIALECT = new Set<VoiceDialect>(['changsha', 'mandarin']);
 const VALID_BACK = new Set<TileBackStyle>(['jade', 'amber', 'azure']);
-const VALID_CAMERA = new Set<CameraPreset>([
-  'table25d',
-  'classic',
-  'panoramic',
-  'topdown',
-  'closeup',
-  'spectator_follow',
-  'spectator_overview',
-]);
+const VALID_CAMERA = new Set<CameraPreset>(['table25d', 'classic', 'spectator_follow']);
 
 function clamp01(val: unknown, fallback: number): number {
   const n = Number(val);
@@ -145,10 +137,11 @@ export function loadGameSettings(): GameSettings {
       tileBackStyle: VALID_BACK.has(parsed.tileBackStyle as TileBackStyle)
         ? (parsed.tileBackStyle as TileBackStyle)
         : DEFAULT_GAME_SETTINGS.tileBackStyle,
-      showPerfOverlay:
-        typeof parsed.showPerfOverlay === 'boolean'
+      showPerfOverlay: savedSince(PERF_OVERLAY_OFF_VERSION)
+        ? typeof parsed.showPerfOverlay === 'boolean'
           ? parsed.showPerfOverlay
-          : DEFAULT_GAME_SETTINGS.showPerfOverlay,
+          : DEFAULT_GAME_SETTINGS.showPerfOverlay
+        : false,
     };
   } catch {
     return { ...DEFAULT_GAME_SETTINGS };

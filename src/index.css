@@ -186,6 +186,40 @@
   }
 }
 
+@keyframes thStampSlam {
+  0% {
+    opacity: 0;
+    transform: translateY(-6px) scale(1.42);
+  }
+  42% {
+    opacity: 1;
+    transform: translateY(0) scale(0.95);
+  }
+  68% {
+    opacity: 1;
+    transform: translateY(0) scale(1.03);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes thDicePop {
+  0% {
+    opacity: 0;
+    transform: translateY(-10px) rotate(-18deg) scale(0.8);
+  }
+  60% {
+    opacity: 1;
+    transform: translateY(1px) rotate(5deg) scale(1.08);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) rotate(0deg) scale(1);
+  }
+}
+
 .th-animate-modal {
   animation: thModalEnter var(--th-dur-modal) var(--th-ease) both;
 }
@@ -198,10 +232,20 @@
   animation: thTileReveal 280ms var(--th-ease) both;
 }
 
+.th-animate-stamp {
+  animation: thStampSlam 260ms var(--th-ease) both;
+}
+
+.th-animate-dice {
+  animation: thDicePop 320ms var(--th-ease) both;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .th-animate-modal,
   .th-animate-callout,
-  .th-animate-tile {
+  .th-animate-tile,
+  .th-animate-stamp,
+  .th-animate-dice {
     animation: none !important;
   }
 }

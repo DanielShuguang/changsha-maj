@@ -128,6 +128,8 @@ export function collectReactions(
         canHu: !!huFans, huFans, canPeng: peng, canGang: gang,
         ...(source === 'discard' ? { canKaiShai: gang && canKaiShai(other.hand, null, other.melds, tile, 'ming_gang') } : {}),
         chiOptions, discardedTile, fromSeat,
+        reactionSource: source,
+        ...(source === 'gang_pao' ? { revealedTiles: [...tiles] } : {}),
       });
     }
   }

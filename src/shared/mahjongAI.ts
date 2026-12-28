@@ -895,11 +895,11 @@ export function computeAIThinkDelayMs(
   isWatchAIOnly = false,
   isReact = false,
 ): number {
-  const base = isReact ? 420 : 560;
-  const step = isReact ? 38 : 45;
-  const latest = wallRemaining <= 16 ? (isReact ? 60 : 80) : 0;
-  const watchBonus = isWatchAIOnly ? (isReact ? 120 : 180) : 0;
-  return Math.min(isReact ? 820 : 1120, base + Math.max(1, complexity) * step + latest + watchBonus);
+  const base = isReact ? 250 : 340;
+  const step = isReact ? 26 : 30;
+  const latest = wallRemaining <= 16 ? (isReact ? 40 : 50) : 0;
+  const watchBonus = isWatchAIOnly ? (isReact ? 90 : 140) : 0;
+  return Math.min(isReact ? 520 : 720, base + Math.max(1, complexity) * step + latest + watchBonus);
 }
 
 /** 兼容旧签名的 AI 弃牌入口：委托给精确向听 + 进张 + 牌型决策器。 */

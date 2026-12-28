@@ -178,24 +178,33 @@ class TeahouseAudioEngine {
     }
   }
 
-  /** 猫猫摇骰仪式音效：先双爪捧骰清脆晃动，随后抛落桌面双弹定格并伴清脆金铃收尾。 */
+  /** 猫猫摇骰仪式音效：0.28s 蓄力晃骰 + 0.92s 连续弹跳 + 落定金铃，与 3D 骰子动画逐帧对齐。 */
   playDiceRitual(pan = 0): void {
-    // 1. 蓄力晃骰声（0.02s ~ 0.46s）
-    for (let i = 0; i < 5; i++) {
-      const t = 0.02 + i * 0.095;
-      this.playNoiseBurst(0.038, 1750 + i * 110, 4.2, 0.14, t, pan * 0.6);
-      this.playTone(720 + (i % 2) * 140, 460, 0.032, 'triangle', 0.08, t, pan * 0.6);
+    // 1. 蓄力晃骰声（0.02s ~ 0.25s）
+    for (let i = 0; i < 4; i++) {
+      const t = 0.02 + i * 0.068;
+      this.playNoiseBurst(0.034, 1820 + i * 120, 4.2, 0.14, t, pan * 0.6);
+      this.playTone(760 + (i % 2) * 150, 480, 0.03, 'triangle', 0.08, t, pan * 0.6);
     }
-    // 2. 抛骰落地连续回弹声（0.56s ~ 1.48s）
-    const bounces = [0.56, 0.78, 0.98, 1.18, 1.38];
+    // 2. 抛骰落地三连弹跳声（0.34s ~ 1.02s）
+    const bounces = [0.34, 0.56, 0.76, 0.94];
     bounces.forEach((delay, idx) => {
-      const decay = 1 - idx * 0.14;
-      this.playNoiseBurst(0.042, 1400 + idx * 140, 3.6, 0.18 * decay, delay, idx % 2 === 0 ? -0.15 : 0.15);
-      this.playTone(540 + idx * 80, 290, 0.045, 'triangle', 0.11 * decay, delay);
+      const decay = 1 - idx * 0.16;
+      this.playNoiseBurst(0.04, 1480 + idx * 150, 3.8, 0.19 * decay, delay, idx % 2 === 0 ? -0.15 : 0.15);
+      this.playTone(580 + idx * 85, 310, 0.042, 'triangle', 0.12 * decay, delay);
     });
-    // 3. 落定清脆喜庆尾音
-    this.playTone(880, 1046.5, 0.24, 'triangle', 0.12, 1.45, pan * 0.3);
-    this.playTone(1318.5, 1318.5, 0.28, 'sine', 0.09, 1.54, pan * 0.3);
+    // 3. 落定清脆金铃尾音
+    this.playTone(880, 1046.5, 0.22, 'triangle', 0.13, 1.05, pan * 0.3);
+    this.playTone(1318.5, 1318.5, 0.26, 'sine', 0.1, 1.12, pan * 0.3);
+  }
+
+  /** 杠上炮 / 抢杠胡 高能预警音效：急促梆子击节 + 亮铜鸣响。 */
+  playGangPaoAlert(pan = 0): void {
+    this.playNoiseBurst(0.045, 2300, 4.5, 0.22, 0, pan * 0.3);
+    this.playTone(740, 988, 0.14, 'triangle', 0.16, 0, pan * 0.3);
+    this.playNoiseBurst(0.05, 2550, 4.8, 0.24, 0.09, pan * 0.3);
+    this.playTone(988, 1318.5, 0.26, 'triangle', 0.18, 0.09, pan * 0.3);
+    this.playTone(392, 294, 0.32, 'sine', 0.14, 0.04);
   }
 
   playActionCall(kind: 'chi' | 'peng' | 'gang' | 'hu' | 'qishou', pan = 0): void {
@@ -207,8 +216,9 @@ class TeahouseAudioEngine {
       this.playTone(196, 146, 0.75, 'sine', 0.22, 0.05);
     } else if (kind === 'gang') {
       this.playTileClack(pan);
-      this.playTone(392, 587, 0.24, 'triangle', 0.18, 0.04, pan);
-      this.playTone(587, 784, 0.28, 'sine', 0.14, 0.12, pan);
+      this.playTone(261.6, 196, 0.22, 'sine', 0.18, 0.01, pan);
+      this.playTone(440, 659.25, 0.24, 'triangle', 0.18, 0.04, pan);
+      this.playTone(659.25, 880, 0.3, 'sine', 0.15, 0.11, pan);
     } else {
       this.playTileClack(pan);
       this.playTone(523, 659, 0.18, 'triangle', 0.14, 0.03, pan);

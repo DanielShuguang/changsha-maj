@@ -141,7 +141,5 @@ test('onnx.ts 支持 Gen 4.2 (arch=gen42, featureVersion=6, 164ch) 零事件两�
   assert.equal(pred.danger?.length, 27);
   assert.equal(pred.oppTenpai?.length, 3);
   assert.equal(pred.oppThreat?.length, 3);
-  assert.equal(pred.worldWeights, undefined);
-  assert.equal(pred.searchGain, undefined);
   await policy.release();
 });

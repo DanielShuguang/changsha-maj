@@ -1510,7 +1510,7 @@ export function buildTeahouseScene(scene: THREE.Scene, maxAnisotropy: number): T
     active: false,
     elapsed: 0,
     delay: 0,
-    duration: 1.35,
+    duration: 0.92,
     targetV1: 2,
     targetV2: 5,
   };
@@ -1587,19 +1587,21 @@ export function buildTeahouseScene(scene: THREE.Scene, maxAnisotropy: number): T
         return;
       }
       const bounce =
-        p < 0.56
-          ? Math.sin((p / 0.56) * Math.PI) * 0.34
-          : p < 0.84
-            ? Math.sin(((p - 0.56) / 0.28) * Math.PI) * 0.12
-            : Math.sin(((p - 0.84) / 0.16) * Math.PI) * 0.04;
-      const spread = Math.sin(p * Math.PI) * 0.07;
-      const scalePop = 1 + Math.sin(p * Math.PI) * 0.22;
-      d1.position.set(-0.13 + spread * 0.55, diceRestY + bounce, -0.125 + spread);
-      d2.position.set(0.13 - spread * 0.55, diceRestY + bounce * 0.94, -0.125 + spread * 0.85);
+        p < 0.52
+          ? Math.sin((p / 0.52) * Math.PI) * 0.39
+          : p < 0.8
+            ? Math.sin(((p - 0.52) / 0.28) * Math.PI) * 0.14
+            : Math.sin(((p - 0.8) / 0.2) * Math.PI) * 0.045;
+      const spread = Math.sin(p * Math.PI) * 0.085;
+      const settlePop = p > 0.82 ? Math.sin(((p - 0.82) / 0.18) * Math.PI) * 0.12 : 0;
+      const scalePop = 1 + Math.sin(p * Math.PI) * 0.24 + settlePop;
+      d1.position.set(-0.13 + spread * 0.58, diceRestY + bounce, -0.125 + spread);
+      d2.position.set(0.13 - spread * 0.58, diceRestY + bounce * 0.92, -0.125 + spread * 0.86);
       d1.scale.setScalar(scalePop);
       d2.scale.setScalar(scalePop);
-      diceGlowMat.opacity = (1 - p) * 0.55;
-      diceGlowRing.scale.setScalar(1.02 + p * 0.48);
+      const landingFlash = p > 0.78 ? Math.sin(((p - 0.78) / 0.22) * Math.PI) * 0.38 : 0;
+      diceGlowMat.opacity = Math.min(0.88, (1 - p) * 0.62 + landingFlash);
+      diceGlowRing.scale.setScalar(1.0 + p * 0.65);
 
       const r1 = dieFaceRotations[diceRollState.targetV1] ?? dieFaceRotations[2];
       const r2 = dieFaceRotations[diceRollState.targetV2] ?? dieFaceRotations[5];

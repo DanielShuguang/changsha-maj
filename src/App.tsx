@@ -149,7 +149,7 @@ export default function App() {
   const [gangAction, setGangAction] = useState<LastActionAnim | null>(null);
   useEffect(() => {
     if (!gangAction) return;
-    const timer = window.setTimeout(() => setGangAction(null), 3500);
+    const timer = window.setTimeout(() => setGangAction(null), gangAction.dice ? 4200 : 2800);
     return () => window.clearTimeout(timer);
   }, [gangAction]);
   useEffect(() => {
@@ -548,8 +548,7 @@ export default function App() {
           });
           if (nextState.viewerRole === 'spectator') {
             setSettings((prev) =>
-              prev.cameraPreset.startsWith('spectator_') ||
-              prev.cameraPreset === 'topdown' ||
+              prev.cameraPreset === 'spectator_follow' ||
               prev.cameraPreset === 'table25d'
                 ? prev
                 : { ...prev, cameraPreset: 'spectator_follow' },

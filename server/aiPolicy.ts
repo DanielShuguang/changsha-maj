@@ -51,11 +51,6 @@ export interface GameAIPrediction {
   waitEstimate?: Float32Array;
   oppTenpai?: Float32Array;
   oppThreat?: Float32Array;
-  worldWeights?: Float32Array;
-  worldQ?: Float32Array;
-  searchGain?: number;
-  searchFlipProb?: number;
-  thinkBudget?: number;
 }
 
 export interface GameAIPolicy {
@@ -77,8 +72,8 @@ export interface GameAIStatus {
   fallbacks: number;
 }
 
-/** 单模型架构：优先加载 Gen 4.2 Hakugin 旗舰、Gen 5.1 元认知旗舰、Gen 5.0，未落盘时无缝回退 Gen 4.1 与 gen3.5。 */
-const DEFAULT_MODEL_CANDIDATES = ['models/gen42', 'models/gen51', 'models/gen5', 'models/gen4', 'models/gen3.5'] as const;
+/** 单模型架构：统一加载 Gen 4.2 Hakugin 旗舰模型（models/gen42）。 */
+const DEFAULT_MODEL_CANDIDATES = ['models/gen42'] as const;
 const ADVICE_TEMPERATURE = 1.6;
 
 /** 模型权重与描述文件齐全时才允许选择。 */
@@ -87,7 +82,7 @@ function hasModelDirReady(dir: string): boolean {
   return existsSync(modelPath) && existsSync(infoPath);
 }
 
-/** 扫描本地 Gen 4.1 单模型是否就绪，返回供前端选择的 4 档难度（默认最高档为雀豪）。 */
+/** 扫描本地 Gen 4.2 单模型是否就绪，返回供前端选择的难度档位（默认雀豪）。 */
 export function listAIProfileOptions(): AIProfileOption[] {
   const mode = (process.env.MAHJONG_AI_MODE ?? 'onnx').trim().toLowerCase();
   const neuralEnabled = mode !== 'rule' && mode !== 'off' && mode !== 'disabled';
@@ -105,12 +100,12 @@ export function listAIProfileOptions(): AIProfileOption[] {
   }));
 }
 
-/** 单模型 4 档共享同一份常驻 Gen 4.1 策略实例，避免重复加载权重。 */
+/** 单模型各档位共享同一份常驻 Gen 4.2 策略实例，避免重复加载权重。 */
 export function policyMatchesProfile(policy: GameAIPolicy | null, _profile: AIProfileId): boolean {
   return Boolean(policy);
 }
 
-/** 按难度档位获取底层共享的 Gen 4.1 单模型策略实例。 */
+/** 按难度档位获取底层共享的 Gen 4.2 单模型策略实例。 */
 export async function loadGamePolicyByProfile(_profile: AIProfileId): Promise<GameAIPolicy | null> {
   return loadDefaultGamePolicy();
 }
@@ -372,45 +367,9 @@ export async function analyzeRoundDecisions(
   };
 }
 
-/** 将 Node ONNX 策略包装为服务端 RoomManager 可注入的策略接口。 */
+/** 将 Node ONNX 策略包装为服务端 RoomManager 可注入的策略接口（Gen 4.2 Hakugin）。 */
 export function wrapNodePolicy(handle: NodePolicyHandle, name?: string): GameAIPolicy {
-  const lower = handle.modelPath.toLowerCase();
-  const isV6 = handle.info.featureVersion === 6;
-  const isV5 = handle.info.featureVersion === 5;
-  const isV4 = handle.info.featureVersion === 4;
-  const isV3 = handle.info.featureVersion === 3;
-  const isV2 = handle.info.featureVersion === 2;
-
-  // 指定模型优先按架构/目录命名，支持 Gen 4.2 Hakugin、Gen 5.1 元认知、Gen 5.0 旗舰、Gen 4.1 与历史版本。
-  let inferredName =
-    name ??
-    (handle.info.arch === 'gen42'
-      ? 'v6-gen4.2-hakugin'
-      : handle.info.arch === 'gen51'
-        ? 'v5-gen5.1-metacog'
-        : handle.info.arch === 'gen5'
-          ? 'v5-gen5.0-flagship'
-          : handle.info.arch === 'gen41'
-            ? 'v4-gen4.1-ppo'
-            : undefined);
-  if (inferredName == null) {
-    if (handle.info.arch === 'gen42' || lower.includes('gen42') || isV6) inferredName = 'v6-gen4.2-hakugin';
-    else if (handle.info.arch === 'gen51' || lower.includes('gen51')) inferredName = 'v5-gen5.1-metacog';
-    else if (handle.info.arch === 'gen5' || isV5) inferredName = 'v5-gen5.0-flagship';
-    else if (handle.info.arch === 'gen41') inferredName = 'v4-gen4.1-ppo';
-    else if (lower.includes('gen5')) inferredName = 'v5-gen5.0-flagship';
-    else if (lower.includes('gen4')) inferredName = isV4 ? 'v4-gen4-ppo' : 'v3-gen4-ppo';
-    else if (lower.includes('gen3.5')) inferredName = 'v3-gen3.5-ppo';
-    else if (lower.includes('gen2.5')) inferredName = 'v4-gen2.5-distill';
-    else if (lower.includes('gen2.4')) inferredName = 'v4-gen2.4-distill';
-    else if (lower.includes('gen1.5')) inferredName = 'v4-gen1.5-distill';
-    else if (lower.includes('gen3.4') || lower.includes('gen3.8')) inferredName = 'v3-gen3.4-ppo';
-    else if (lower.includes('v2-gen3')) inferredName = 'v2-gen3-ppo';
-    else if (isV4) inferredName = 'v4-ppo-onnx';
-    else if (isV3) inferredName = 'v3-ppo-onnx';
-    else if (isV2) inferredName = lower.includes('ppo') ? 'v2-ppo-onnx' : 'v2-sl-onnx';
-    else inferredName = lower.includes('ppo') ? 'ppo-onnx' : 'gen1-onnx';
-  }
+  const inferredName = name ?? 'v6-gen4.2-hakugin';
 
   return {
     name: inferredName,
@@ -418,8 +377,7 @@ export function wrapNodePolicy(handle: NodePolicyHandle, name?: string): GameAIP
     info: handle.info,
     table: handle.table,
     async predict(views: PlayerView[]) {
-      const results = await handle.predict(views);
-      return results;
+      return handle.predict(views);
     },
     release: () => handle.release(),
   };

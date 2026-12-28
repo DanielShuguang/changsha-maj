@@ -20,11 +20,6 @@ export interface DifficultyPredictionInput {
   waitEstimate?: Float32Array;
   oppTenpai?: Float32Array;
   oppThreat?: Float32Array;
-  worldWeights?: Float32Array;
-  worldQ?: Float32Array;
-  searchGain?: number;
-  searchFlipProb?: number;
-  thinkBudget?: number;
 }
 
 export interface DifficultyPolicyLike {
@@ -80,8 +75,7 @@ function argmaxMasked(ids: readonly number[], scores: Float32Array | undefined, 
  * 1) 留绝张 / 吊绝张：外面已现 3 张、手里最后 1 张的绝张尽量留作单吊/将牌；
  * 2) 扣下家生张：下家单一花色副露或高大胡威胁时，避免喂出该门生张；
  * 3) 过水憋大胡：清一色/七对胚子或前期门清在分差极小时倾向过水装傻；
- * 4) 逆序切安全中张：孤张安全中张优先于 1/9 老头张切出，扰乱读河；
- * 5) 若模型具备 Gen 5.0 4 隐世界 Q，则在低危局按顺风世界小幅微调。
+ * 4) 逆序切安全中张：孤张安全中张优先于 1/9 老头张切出，扰乱读河。
  */
 function computeTrickyFlairAdjustment(
   view: PlayerView,
@@ -149,7 +143,6 @@ function computeTrickyFlairAdjustment(
     candIds.some((a) => a >= ACTION_ID.chi_low && a <= ACTION_ID.peng);
 
   const danger = pred.danger;
-  const worldQ = pred.worldQ;
 
   for (const a of candIds) {
     let delta = 0;
@@ -190,16 +183,6 @@ function computeTrickyFlairAdjustment(
       delta += 0.35;
     }
 
-    // 5) Gen 5.0 4 隐世界浪攻微调（仅低危局生效）
-    if (worldQ && worldQ.length >= ACTION_COUNT * 4) {
-      const tileDanger = a < 54 && danger && danger.length >= 27 ? danger[a % 27] : 0;
-      if (tileDanger < 0.25) {
-        const diffW = worldQ[a] - worldQ[3 * ACTION_COUNT + a];
-        if (Number.isFinite(diffW)) {
-          delta += Math.max(-0.22, Math.min(0.22, 0.08 * diffW));
-        }
-      }
-    }
     bonus[a] = delta;
   }
   return bonus;

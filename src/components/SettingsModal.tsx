@@ -43,16 +43,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     ? [
         { id: 'spectator_follow', label: '侧后观战' },
         { id: 'table25d', label: '2.5D 雀桌' },
-        { id: 'spectator_overview', label: '茶馆全景' },
-        { id: 'panoramic', label: '四猫全景' },
-        { id: 'topdown', label: '俯视全局' },
       ]
     : [
         { id: 'table25d', label: '2.5D 雀桌' },
         { id: 'classic', label: '经典 3D' },
-        { id: 'panoramic', label: '四猫全景' },
-        { id: 'topdown', label: '俯视全局' },
-        { id: 'closeup', label: '手牌特写' },
       ];
 
   const ToggleRow: React.FC<{

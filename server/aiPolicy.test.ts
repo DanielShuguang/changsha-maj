@@ -1,8 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { computeDenoisedScoreDeltas, expectedBirdMultiplier } from '../scripts/nanikiru/ppoBridge.ts';
 import { ACTION_ID, encodeAction, RuleAdapter } from '../src/mahjong-core/engine/RuleAdapter.ts';
-import { scoreQishouDice } from '../src/shared/mahjongRules.ts';
 import { chooseGen0 } from '../src/mahjong-core/ai/gen0.ts';
 import { encodeBatch } from '../src/mahjong-core/features/encoder.ts';
 import { loadOrBuildSuitTable } from '../src/mahjong-core/inference/nodePolicy.ts';
@@ -130,34 +128,6 @@ test('RoomManager.buildPlayerView 与 RuleAdapter.getPublicState V1/V2/V3/V4 编
     const eMeld = encodeBatch([engineMeld.getPublicState(seat)], table, 4);
     assert.deepEqual(rMeld, eMeld);
     assert.equal(rMeld.features[(104 + 1) * 27 + 5], 1, 'V4 ch 104..107 应编码鸣牌后当巡舍牌');
-
-    // 验证起手胡/四喜骰子去噪解析期望严格等于 36 种骰子组合的真实均值且保持零和
-    const syntheticEnd = engine.getOracleState();
-    syntheticEnd.qishouRecords = [
-      { seat: 1, types: ['大四喜', '六六顺'], tiles: [21, 21, 21, 21], dice: [1, 1], scoreDeltas: [-8, 24, -8, -8] },
-    ];
-    syntheticEnd.result = {
-      winSource: 'draw',
-      wins: [],
-      loserSeat: null,
-      scoreDeltas: [-8, 24, -8, -8],
-      bonusScoreDeltas: [-8, 24, -8, -8],
-      winScoreDeltas: [0, 0, 0, 0],
-      nextDealerSeat: 0,
-    };
-    const denoised = computeDenoisedScoreDeltas(syntheticEnd);
-    const exactMean = [0, 0, 0, 0];
-    for (let d1 = 1; d1 <= 6; d1++) {
-      for (let d2 = 1; d2 <= 6; d2++) {
-        const { deltas } = scoreQishouDice(1, [d1, d2], 2);
-        for (let i = 0; i < 4; i++) exactMean[i] += deltas[i] / 36;
-      }
-    }
-    for (let i = 0; i < 4; i++) {
-      assert.ok(Math.abs(denoised[i] - exactMean[i]) < 1e-9);
-    }
-    assert.ok(Math.abs(denoised.reduce((a, b) => a + b, 0)) < 1e-9);
-    assert.equal(expectedBirdMultiplier(0, 0, 4), 1);
   } finally {
     manager.destroy();
   }
@@ -515,10 +485,11 @@ test('单模型 Gen 4.1 驱动四档纯网难度（初心/雀士/雀杰/雀豪�
     assert.equal(defaultRoom.settings.aiThinkingMode, false);
     assert.equal(await manager.resolveRoomAIPolicy(defaultRoom), policy);
 
-    // 验证旗舰模型推理输出已完整解包多头辅助输出（Gen 4.2 含 11 项公开输出；Gen 5.1 含 16 项）
+    // 验证 Gen 4.2 旗舰模型推理输出已完整解包 11 项公开输出
     const engine = new RuleAdapter(885000000, { birdCount: 2, dealerSeat: 0, kamoMode: true }, policy.table);
     const view = engine.getPublicState(engine.getDecisionSeat());
     const [prediction] = await policy.predict([view]);
+    assert.equal(policy.info?.arch, 'gen42');
     assert.ok(view.legalActionIds.includes(prediction.id));
     assert.equal(prediction.actionQ?.length, 171);
     assert.equal(prediction.danger?.length, 27);
@@ -526,18 +497,8 @@ test('单模型 Gen 4.1 驱动四档纯网难度（初心/雀士/雀杰/雀豪�
     assert.equal(prediction.meldPlan?.length, 108);
     assert.equal(prediction.handEstimate?.length, 81);
     assert.equal(prediction.waitEstimate?.length, 81);
-    if (policy.info?.arch === 'gen42') {
-      assert.equal(prediction.oppTenpai?.length, 3);
-      assert.equal(prediction.oppThreat?.length, 3);
-    } else if (policy.info?.arch === 'gen51') {
-      assert.equal(prediction.oppTenpai?.length, 3);
-      assert.equal(prediction.oppThreat?.length, 3);
-      assert.equal(prediction.worldWeights?.length, 4);
-      assert.equal(prediction.worldQ?.length, 684);
-      assert.ok(typeof prediction.searchGain === 'number' && Number.isFinite(prediction.searchGain));
-      assert.ok(typeof prediction.searchFlipProb === 'number' && Number.isFinite(prediction.searchFlipProb));
-      assert.ok(typeof prediction.thinkBudget === 'number' && Number.isFinite(prediction.thinkBudget));
-    }
+    assert.equal(prediction.oppTenpai?.length, 3);
+    assert.equal(prediction.oppThreat?.length, 3);
 
     // 切换四档统一难度均复用同一份 Gen 4.1 模型实例且始终关闭深度思考
     for (const id of ['chuxin', 'queshi', 'quejie', 'quehao', 'saobi'] as const) {

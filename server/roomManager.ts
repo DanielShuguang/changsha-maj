@@ -1406,16 +1406,16 @@ export class RoomManager {
       Boolean(this.computeSelfActions(room, active.seatIndex)?.canHu);
 
     if ((active.isAI || active.isManaged) && !waitingHumanHu) {
-      let delayMs = room.isWatchAIOnly ? 840 : 640;
+      let delayMs = room.isWatchAIOnly ? 620 : 420;
       const isForced =
         active.gangRevealTiles.length > 0 ||
         ((active.isKaiShaiLocked || room.seaTile !== undefined) && active.drawnTile !== null);
       if (isForced) {
-        delayMs = 560;
+        delayMs = 320;
       } else {
         const selfOpts = this.computeSelfActions(room, active.seatIndex);
         if (active.isAI && selfOpts?.canHu) {
-          delayMs = 480;
+          delayMs = 280;
         } else if (active.isAI && this.shouldUseNeuralPolicyForRoom(room)) {
           delayMs = computeAIThinkDelayMs(3, room.wall.length, room.isWatchAIOnly, false);
         } else {
@@ -2034,8 +2034,8 @@ export class RoomManager {
             true,
           )
         : room.isWatchAIOnly
-          ? 340
-          : 220;
+          ? 180
+          : 100;
       room.aiTimer = setTimeout(() => {
         room.aiTimer = null;
         if (room.turnId !== turnId || room.phase !== 'playing' || room.turnPhase !== 'react') return;

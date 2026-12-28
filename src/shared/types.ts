@@ -65,14 +65,7 @@ export interface CatConfig {
 
 export type TileBackStyle = 'jade' | 'amber' | 'azure';
 
-export type CameraPreset =
-  | 'table25d'
-  | 'classic'
-  | 'panoramic'
-  | 'topdown'
-  | 'closeup'
-  | 'spectator_follow'
-  | 'spectator_overview';
+export type CameraPreset = 'table25d' | 'classic' | 'spectator_follow';
 
 export type FightMoveId =
   | 'table_punch'
@@ -231,6 +224,10 @@ export interface PendingReaction {
   chiOptions: [TileCode, TileCode][];
   discardedTile: TileCode;
   fromSeat: number;
+  /** 响应触发来源：普通弃牌 / 开骰杠上炮 / 加杠抢杠胡 */
+  reactionSource?: 'discard' | 'gang_pao' | 'rob';
+  /** 杠上炮时展示本次开骰亮出的全部补张牌 */
+  revealedTiles?: TileCode[];
 }
 
 export interface SelfActionOptions {

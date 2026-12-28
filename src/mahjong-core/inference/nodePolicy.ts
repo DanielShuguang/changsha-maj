@@ -38,24 +38,17 @@ export function loadOrBuildSuitTable(tablePath = DEFAULT_TABLE_PATH): SuitTable 
   return buildSuitTable();
 }
 
-/** 解析模型目录或 .onnx 路径，定位权重文件（支持 .part1 分片）及同目录 model.json。 */
+/** 解析模型目录或 .onnx 路径，定位 Gen 4.2 权重文件（支持 .part1 分片）及同目录 model.json。 */
 export function resolveModelFiles(modelDirOrPath: string): { modelPath: string; infoPath: string } {
   const target = resolve(modelDirOrPath);
   if (target.endsWith('.onnx') || /\.onnx\.part1$/.test(target)) {
     return { modelPath: target, infoPath: join(dirname(target), 'model.json') };
   }
-  const candidates = ['Model_PPO.onnx', 'Model_V2_SL.onnx', 'Model_Weak.onnx'];
-  for (const name of candidates) {
-    const file = join(target, name);
-    if (existsSync(file)) {
-      return { modelPath: file, infoPath: join(target, 'model.json') };
-    }
-    const part1 = join(target, `${name}.part1`);
-    if (existsSync(part1)) {
-      return { modelPath: part1, infoPath: join(target, 'model.json') };
-    }
+  const single = join(target, 'Model_PPO.onnx');
+  if (existsSync(single)) {
+    return { modelPath: single, infoPath: join(target, 'model.json') };
   }
-  return { modelPath: join(target, 'Model_Weak.onnx'), infoPath: join(target, 'model.json') };
+  return { modelPath: join(target, 'Model_PPO.onnx.part1'), infoPath: join(target, 'model.json') };
 }
 
 /** 读取单文件或按 `.part1`, `.part2` ... 顺序拼接分片 ONNX 权重。 */
