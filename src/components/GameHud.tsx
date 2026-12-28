@@ -714,6 +714,7 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
   const [nnAdviceDismissedTurn, setNnAdviceDismissedTurn] = useState<number | null>(null);
   const [tileRadar, setTileRadar] = useState<TileReadingRadar | null>(null);
   const [tileRadarLoading, setTileRadarLoading] = useState(false);
+  const [submittedTurnId, setSubmittedTurnId] = useState<number | null>(null);
 
   useEffect(() => {
     setNnAdvice(null);
@@ -722,7 +723,34 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
     setNnAdviceDismissedTurn(null);
     setTileRadar(null);
     setTileRadarLoading(false);
+    setSubmittedTurnId(null);
   }, [room.turnId, room.turnPhase, room.phase, room.roomCode]);
+
+  useEffect(() => {
+    if (submittedTurnId === null) return;
+    const timer = window.setTimeout(() => setSubmittedTurnId(null), 2200);
+    return () => window.clearTimeout(timer);
+  }, [submittedTurnId]);
+
+  const isActionSubmitted = submittedTurnId === room.turnId;
+
+  const handleSelfActionClick = useCallback(
+    (action: SelfAction, tile?: TileCode) => {
+      if (submittedTurnId === room.turnId) return;
+      setSubmittedTurnId(room.turnId);
+      onSelfAction(action, tile);
+    },
+    [submittedTurnId, room.turnId, onSelfAction],
+  );
+
+  const handleReactClick = useCallback(
+    (action: ReactionAction, chiPair?: [TileCode, TileCode]) => {
+      if (submittedTurnId === room.turnId) return;
+      setSubmittedTurnId(room.turnId);
+      onReact(action, chiPair);
+    },
+    [submittedTurnId, room.turnId, onReact],
+  );
 
   // 仅单人练习局开放 AI 训练 / AI 一选 / 读牌雷达；好友开黑包厢全程禁用
   const aiAssistAllowed = room.isSinglePlayer;
@@ -1803,34 +1831,36 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
               );
             })()}
 
-            {showCenterDiscard && discard && (
-              <div
-                key={discard.id}
-                role="status"
-                className="th-panel th-animate-callout flex items-center justify-center gap-2 rounded-xl border border-[#e0be6d]/75 bg-[#160f09]/92 px-2.5 py-1.5 shadow-xl"
-              >
-                <CatAvatar
-                  cat={room.players[discard.seat].catConfig}
-                  paperStripCount={room.players[discard.seat].paperStripCount}
-                  size={22}
-                />
-                <div className="text-[11px] leading-tight">
-                  <div className="max-w-20 truncate font-bold text-[#e6c474]">
-                    {room.players[discard.seat].catConfig.name}
-                  </div>
-                  <div className="whitespace-nowrap font-semibold text-[#fff5e2]">
-                    {discard.dice
-                      ? `开骰 ${discard.dice.join('+')}`
-                      : `打出 ${tileLabel(discard.tile)}`}
+            {showCenterDiscard && discard && (() => {
+              const tileCount = discard.tiles.length;
+              const dialSide = centerDialAnchor
+                ? Math.min(centerDialAnchor.width, centerDialAnchor.height)
+                : 58;
+              const boxSide =
+                tileCount > 1
+                  ? Math.round(Math.max(64, Math.min(74, dialSide * 0.94)))
+                  : Math.round(Math.max(46, Math.min(62, dialSide * 0.82)));
+              const tileSize = tileCount > 1 ? 'xs' : boxSide >= 60 ? 'sm' : 'xs';
+              const discardAriaLabel = discard.dice
+                ? `${room.players[discard.seat].catConfig.name} 开骰 ${discard.dice.join('+')} ${discard.tiles.map(tileLabel).join('、')}`
+                : `${room.players[discard.seat].catConfig.name} 打出 ${tileLabel(discard.tile)}`;
+              return (
+                <div
+                  key={discard.id}
+                  role="status"
+                  aria-label={discardAriaLabel}
+                  data-testid="center-discard-badge"
+                  style={{ width: `${boxSide}px`, height: `${boxSide}px` }}
+                  className="th-panel th-animate-callout flex aspect-square items-center justify-center rounded-lg border border-[#e0be6d]/75 bg-[#160f09]/92 p-0.5 shadow-xl"
+                >
+                  <div className="flex items-center justify-center gap-0.5">
+                    {discard.tiles.map((tile, i) => (
+                      <MahjongTile key={i} code={tile} size={tileSize} backStyle={tileBackStyle} />
+                    ))}
                   </div>
                 </div>
-                <div className="flex items-end gap-0.5">
-                  {discard.tiles.map((tile, i) => (
-                    <MahjongTile key={i} code={tile} size="sm" backStyle={tileBackStyle} />
-                  ))}
-                </div>
-              </div>
-            )}
+              );
+            })()}
           </div>
         );
       })()}
@@ -2180,21 +2210,21 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
               </button>
             )}
 
-            {room.turnPhase === 'qishou' && room.myQishouTypes && room.myQishouTypes.length > 0 && (
+            {!isActionSubmitted && room.turnPhase === 'qishou' && room.myQishouTypes && room.myQishouTypes.length > 0 && (
               <>
                 <ActionToken
                   label="起手胡"
                   subLabel={`${room.myQishouTypes.join('·')} · 摇骰`}
                   tone="hu"
                   recommended={nnTop1?.actionType === 'qishou_hu'}
-                  onClick={() => onSelfAction('qishou_hu')}
+                  onClick={() => handleSelfActionClick('qishou_hu')}
                 />
                 <ActionToken
                   label="不胡"
                   subLabel="放弃起手胡"
                   tone="pass"
                   recommended={nnTop1?.actionType === 'pass'}
-                  onClick={() => onSelfAction('pass')}
+                  onClick={() => handleSelfActionClick('pass')}
                 />
                 <ReactionCountdownPill
                   deadline={room.turnDeadline}
@@ -2204,21 +2234,21 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
               </>
             )}
 
-            {room.turnPhase === 'haidi' && room.currentTurnSeat === room.viewerSeat && (
+            {!isActionSubmitted && room.turnPhase === 'haidi' && room.currentTurnSeat === room.viewerSeat && (
               <>
                 <ActionToken
                   label="摸海底"
                   subLabel="最后一张 · 双鸟"
                   tone="kaishai"
                   recommended={nnTop1?.actionType === 'haidi'}
-                  onClick={() => onSelfAction('haidi')}
+                  onClick={() => handleSelfActionClick('haidi')}
                 />
                 <ActionToken
                   label="过"
                   subLabel="放弃摸牌"
                   tone="pass"
                   recommended={nnTop1?.actionType === 'pass'}
-                  onClick={() => onSelfAction('pass')}
+                  onClick={() => handleSelfActionClick('pass')}
                 />
                 <ReactionCountdownPill
                   deadline={room.turnDeadline}
@@ -2228,7 +2258,7 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
               </>
             )}
 
-            {isMyDiscardTurn && hasSpecialSelfActions && room.mySelfActions && (
+            {!isActionSubmitted && isMyDiscardTurn && hasSpecialSelfActions && room.mySelfActions && (
               <>
                 {room.mySelfActions.canHu && (
                   <ActionToken
@@ -2239,7 +2269,7 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
                     }
                     tone="hu"
                     recommended={nnTop1?.actionType === 'hu'}
-                    onClick={() => onSelfAction('hu')}
+                    onClick={() => handleSelfActionClick('hu')}
                   >
                     {hasKaiShaiReveal && room.mySelfActions.gangHuTile !== undefined && (
                       <MahjongTile
@@ -2258,7 +2288,7 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
                     tone="pass"
                     className="ml-1.5"
                     recommended={nnTop1?.actionType === 'pass'}
-                    onClick={() => onSelfAction('pass')}
+                    onClick={() => handleSelfActionClick('pass')}
                   />
                 )}
                 {[...room.mySelfActions.anGangTiles, ...room.mySelfActions.buGangTiles].map(
@@ -2275,7 +2305,7 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
                             nnTop1?.actionType === (concealed ? 'an_gang' : 'bu_gang') &&
                             nnTop1?.tile === tile
                           }
-                          onClick={() => onSelfAction(concealed ? 'an_gang' : 'bu_gang', tile)}
+                          onClick={() => handleSelfActionClick(concealed ? 'an_gang' : 'bu_gang', tile)}
                         >
                           <MahjongTile code={tile} size="xs" backStyle={tileBackStyle} />
                         </ActionToken>
@@ -2286,7 +2316,7 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
                           disabled={!enabled}
                           disabledReason="开杠后需处于听牌状态方可开骰"
                           recommended={nnTop1?.actionType === 'kai_shai' && nnTop1?.tile === tile}
-                          onClick={() => onSelfAction('kai_shai', tile)}
+                          onClick={() => handleSelfActionClick('kai_shai', tile)}
                         >
                           <MahjongTile code={tile} size="xs" backStyle={tileBackStyle} disabled={!enabled} />
                         </ActionToken>
@@ -2300,7 +2330,7 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
                     subLabel="摇骰算分"
                     tone="sixi"
                     recommended={nnTop1?.actionType === 'midway_sixi'}
-                    onClick={() => onSelfAction('midway_sixi')}
+                    onClick={() => handleSelfActionClick('midway_sixi')}
                   />
                 )}
                 <ReactionCountdownPill
@@ -2319,7 +2349,7 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
               />
             )}
 
-            {room.myReaction && (
+            {!isActionSubmitted && room.myReaction && (
               <>
                 {specialReaction.kind === 'gang_pao' ? (
                   <div className="th-panel th-animate-callout flex items-center gap-2.5 rounded-xl border-2 border-[#f28a74] bg-gradient-to-r from-[#45110d]/96 via-[#5d1812]/96 to-[#45110d]/96 px-3 py-1.5 shadow-[0_8px_24px_rgba(168,30,20,0.52)] max-sm:gap-1.5 max-sm:px-2">
@@ -2391,7 +2421,7 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
                     subLabel={specialReaction.huSubLabel.split('·').map(displayFan).join('·')}
                     tone="hu"
                     recommended={nnTop1?.actionType === 'hu'}
-                    onClick={() => onReact('hu')}
+                    onClick={() => handleReactClick('hu')}
                   />
                 )}
                 {room.myReaction.canGang && (
@@ -2400,7 +2430,7 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
                     subLabel="明杠补一张"
                     tone="bu"
                     recommended={nnTop1?.actionType === 'gang'}
-                    onClick={() => onReact('gang')}
+                    onClick={() => handleReactClick('gang')}
                   />
                 )}
                 {room.myReaction.canGang && (
@@ -2411,7 +2441,7 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
                     disabled={!room.myReaction.canKaiShai}
                     disabledReason="开杠后需处于听牌状态方可开骰"
                     recommended={nnTop1?.actionType === 'kai_shai'}
-                    onClick={() => onReact('kai_shai')}
+                    onClick={() => handleReactClick('kai_shai')}
                   />
                 )}
                 {room.myReaction.canPeng && (
@@ -2420,7 +2450,7 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
                     subLabel={tileLabel(room.myReaction.discardedTile)}
                     tone="peng"
                     recommended={nnTop1?.actionType === 'peng'}
-                    onClick={() => onReact('peng')}
+                    onClick={() => handleReactClick('peng')}
                   />
                 )}
                 {room.myReaction.chiOptions.map((pair, idx) => {
@@ -2436,7 +2466,7 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
                       label="吃"
                       tone="chi"
                       recommended={isRecChi}
-                      onClick={() => onReact('chi', pair)}
+                      onClick={() => handleReactClick('chi', pair)}
                     >
                       <div className="flex items-end gap-[3px]">
                         {seq.map((c, ci) => (
@@ -2457,7 +2487,7 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
                   tone="pass"
                   className={room.myReaction.canHu ? 'ml-1.5' : undefined}
                   recommended={nnTop1?.actionType === 'pass'}
-                  onClick={() => onReact('pass')}
+                  onClick={() => handleReactClick('pass')}
                 />
 
                 <ReactionCountdownPill

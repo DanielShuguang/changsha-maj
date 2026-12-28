@@ -50,6 +50,8 @@ import {
   DEFAULT_TOTAL_ROUNDS,
   isUniformSeatAIProfiles,
   normalizeAIProfile,
+  normalizeSeatAIProfiles,
+  normalizeTotalRounds,
   VALID_TOTAL_ROUNDS,
 } from './shared/matchConfig';
 import { loadGameSettings, saveGameSettings, type GameSettings } from './shared/gameSettings';
@@ -61,6 +63,7 @@ import type {
   FightEvent,
   FightMoveId,
   MatchRoundLimit,
+  RoomSettings,
   RoomStateSnapshot,
   SeatAIDifficulties,
   TauntEvent,
@@ -88,6 +91,36 @@ import {
   Minimize2,
   X,
 } from './components/icons';
+
+function applyRoomSettingsPatch(
+  base: RoomSettings,
+  patch: Partial<RoomSettings>,
+): RoomSettings {
+  const next: RoomSettings = {
+    ...base,
+    ...(base.seatAIProfiles
+      ? { seatAIProfiles: [...base.seatAIProfiles] as SeatAIDifficulties }
+      : {}),
+  };
+  if (typeof patch.kamoMode === 'boolean') next.kamoMode = patch.kamoMode;
+  if (typeof patch.spectatorCanPeek === 'boolean') next.spectatorCanPeek = patch.spectatorCanPeek;
+  if (patch.totalRounds !== undefined) next.totalRounds = normalizeTotalRounds(patch.totalRounds);
+  if (patch.aiProfile !== undefined) {
+    const nextProfile = normalizeAIProfile(patch.aiProfile);
+    next.aiProfile = nextProfile;
+    if (patch.seatAIProfiles === undefined) {
+      next.seatAIProfiles = [nextProfile, nextProfile, nextProfile, nextProfile];
+    }
+  }
+  if (patch.seatAIProfiles !== undefined) {
+    const nextSeats = normalizeSeatAIProfiles(patch.seatAIProfiles, next.aiProfile);
+    next.seatAIProfiles = nextSeats;
+    if (nextSeats.every((t) => t === nextSeats[0])) {
+      next.aiProfile = nextSeats[0];
+    }
+  }
+  return next;
+}
 
 function ModalLoading() {
   return (
@@ -195,6 +228,7 @@ export default function App() {
   const [showPaipuModal, setShowPaipuModal] = useState(false);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [showPauseModal, setShowPauseModal] = useState(false);
+  const [lobbyCollapsed, setLobbyCollapsed] = useState(false);
   const [settlementReadyId, setSettlementReadyId] = useState<string | null>(null);
   const [peekingSettlementBoard, setPeekingSettlementBoard] = useState(false);
   const [fightTarget, setFightTarget] = useState<{
@@ -212,6 +246,9 @@ export default function App() {
   const selectedKeyRef = useRef<string | null>(null);
   const reqSeqRef = useRef(0);
   const inFlightRef = useRef<{ turnId: number; expiresAt: number } | null>(null);
+  const pendingSettingsRef = useRef<
+    Array<{ requestId: string; patch: Partial<RoomSettings>; expiresAt: number }>
+  >([]);
 
   userRef.current = user;
   roomRef.current = roomState;
@@ -255,10 +292,14 @@ export default function App() {
       setSettlementReadyId(null);
       return;
     }
-    const delayMs = settlementIsWin ? 720 : 380;
+    const delayMs = settlementIsWin ? 520 : 340;
     const timer = window.setTimeout(() => setSettlementReadyId(settlementId), delayMs);
     return () => clearTimeout(timer);
   }, [settlementId, settlementIsWin]);
+
+  useEffect(() => {
+    setLobbyCollapsed(false);
+  }, [roomState?.roomCode, roomState?.phase]);
 
   const showSettlementModal = Boolean(
     roomState?.phase === 'round_end' && settlementId && settlementReadyId === settlementId,
@@ -279,9 +320,9 @@ export default function App() {
     }
   }, [roomState, showPauseModal]);
 
-  const sendWs = useCallback((payload: Record<string, unknown>) => {
+  const sendWs = useCallback((payload: Record<string, unknown>): string | null => {
     const ws = wsRef.current;
-    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return null;
     const type = String(payload.type ?? '');
     const curTurnId = roomRef.current?.turnId ?? 0;
     const isGame = type.startsWith('game:');
@@ -295,7 +336,7 @@ export default function App() {
     if (type === 'game:discard' || type === 'game:self_action' || type === 'game:react') {
       const now = Date.now();
       if (inFlightRef.current && inFlightRef.current.turnId === curTurnId && inFlightRef.current.expiresAt > now) {
-        return;
+        return null;
       }
       inFlightRef.current = { turnId: curTurnId, expiresAt: now + 2500 };
     }
@@ -304,11 +345,35 @@ export default function App() {
     if (isGame || type === 'room:start') {
       out.turnId = roomRef.current?.turnId;
     }
+    let requestId: string | null = null;
     if (needsRequestId) {
-      out.requestId = `r_${Date.now().toString(36)}_${++reqSeqRef.current}`;
+      requestId = `r_${Date.now().toString(36)}_${++reqSeqRef.current}`;
+      out.requestId = requestId;
     }
     ws.send(JSON.stringify(out));
+    return requestId;
   }, []);
+
+  const handleUpdateRoomSettings = useCallback(
+    (patch: Partial<RoomSettings>) => {
+      const requestId = sendWs({ type: 'room:settings', settings: patch });
+      if (!requestId) return;
+      const curRoom = roomRef.current;
+      const uid = userRef.current?.id;
+      if (!curRoom || curRoom.phase !== 'lobby' || curRoom.hostUserId !== uid) return;
+      pendingSettingsRef.current.push({
+        requestId,
+        patch,
+        expiresAt: Date.now() + 3000,
+      });
+      setRoomState((prev) =>
+        prev && prev.phase === 'lobby' && prev.hostUserId === uid
+          ? { ...prev, settings: applyRoomSettingsPatch(prev.settings, patch) }
+          : prev,
+      );
+    },
+    [sendWs],
+  );
 
   // 同步设置到音频、语音与 3D 场景控制器
   useEffect(() => {
@@ -468,6 +533,7 @@ export default function App() {
     showPaipuModal ||
     !!inviteModalTab ||
     showPauseModal ||
+    (roomState?.phase === 'lobby' && !lobbyCollapsed) ||
     (showSettlementModal && !peekingSettlementBoard);
   useEffect(() => {
     sceneRef.current?.setBackgroundCovered(backgroundCovered);
@@ -505,6 +571,7 @@ export default function App() {
       const ws = createGameWebSocket();
       wsRef.current = ws;
       inFlightRef.current = null;
+      pendingSettingsRef.current = [];
 
       ws.onopen = () => {
         if (wsRef.current !== ws) return;
@@ -543,6 +610,7 @@ export default function App() {
       ws.onclose = (ev) => {
         if (wsRef.current !== ws) return;
         setJoining(null);
+        pendingSettingsRef.current = [];
         if (wsPingRef.current) {
           clearInterval(wsPingRef.current);
           wsPingRef.current = null;
@@ -613,8 +681,30 @@ export default function App() {
               nextState.settlement.settlementId ?? `${nextState.roomCode}_r${nextState.roundNumber}`,
             );
           }
-          setRoomState(nextState);
-          sceneRef.current?.syncRoomState(nextState, userRef.current?.id ?? null, {
+          let effectiveState = nextState;
+          if (nextState.phase !== 'lobby' || prevRoom?.roomCode !== nextState.roomCode) {
+            pendingSettingsRef.current = [];
+          } else {
+            const ackId = typeof msg.ackRequestId === 'string' ? msg.ackRequestId : null;
+            if (ackId) {
+              const ackIdx = pendingSettingsRef.current.findIndex((p) => p.requestId === ackId);
+              if (ackIdx !== -1) pendingSettingsRef.current.splice(0, ackIdx + 1);
+            }
+            const now = Date.now();
+            pendingSettingsRef.current = pendingSettingsRef.current.filter((p) => p.expiresAt > now);
+            if (
+              pendingSettingsRef.current.length > 0 &&
+              nextState.hostUserId === userRef.current?.id
+            ) {
+              let mergedSettings = nextState.settings;
+              for (const entry of pendingSettingsRef.current) {
+                mergedSettings = applyRoomSettingsPatch(mergedSettings, entry.patch);
+              }
+              effectiveState = { ...nextState, settings: mergedSettings };
+            }
+          }
+          setRoomState(effectiveState);
+          sceneRef.current?.syncRoomState(effectiveState, userRef.current?.id ?? null, {
             silent: Boolean(msg.silent),
           });
           if (nextState.viewerRole === 'spectator') {
@@ -665,6 +755,7 @@ export default function App() {
         } else if (type === 'error') {
           setJoining(null);
           inFlightRef.current = null;
+          pendingSettingsRef.current = [];
           setLobbyError(String(msg.message ?? '房间连接错误'));
         }
       };
@@ -1660,8 +1751,10 @@ export default function App() {
           room={roomState}
           myUserId={user.id}
           aiProfiles={aiProfiles}
+          collapsed={lobbyCollapsed}
+          onCollapsedChange={setLobbyCollapsed}
           onSelectSeat={(seat) => sendWs({ type: 'room:seat', seat })}
-          onUpdateSettings={(patch) => sendWs({ type: 'room:settings', settings: patch })}
+          onUpdateSettings={handleUpdateRoomSettings}
           onStartMatch={() => sendWs({ type: 'room:start' })}
           onLeave={handleLeaveRoom}
           onThrowPaper={(seat) =>

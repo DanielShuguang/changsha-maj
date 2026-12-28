@@ -25,6 +25,8 @@ interface RoomLobbyModalProps {
   room: RoomStateSnapshot;
   myUserId: string;
   aiProfiles?: AIProfileOption[];
+  collapsed?: boolean;
+  onCollapsedChange?: (collapsed: boolean) => void;
   onSelectSeat: (seat: number | 'spectator') => void;
   onUpdateSettings: (patch: Partial<RoomSettings>) => void;
   onStartMatch: () => void;
@@ -39,6 +41,8 @@ export const RoomLobbyModal: React.FC<RoomLobbyModalProps> = ({
   room,
   myUserId,
   aiProfiles,
+  collapsed: controlledCollapsed,
+  onCollapsedChange,
   onSelectSeat,
   onUpdateSettings,
   onStartMatch,
@@ -48,7 +52,12 @@ export const RoomLobbyModal: React.FC<RoomLobbyModalProps> = ({
   const [copiedMode, setCopiedMode] = useState<'code' | 'link' | null>(null);
   const [fallbackCopyText, setFallbackCopyText] = useState<string | null>(null);
   // 收起后露出牌桌，可直接点猫丢纸团、看它们对峙
-  const [collapsed, setCollapsed] = useState(false);
+  const [localCollapsed, setLocalCollapsed] = useState(false);
+  const collapsed = controlledCollapsed ?? localCollapsed;
+  const setCollapsed = (next: boolean) => {
+    setLocalCollapsed(next);
+    onCollapsedChange?.(next);
+  };
   const mySeat = room.players.find((p) => p.userId === myUserId)?.seatIndex;
   const isHost = room.hostUserId === myUserId;
   const availableAIProfiles = (
@@ -199,7 +208,7 @@ export const RoomLobbyModal: React.FC<RoomLobbyModalProps> = ({
                   type="button"
                   disabled={!isHost}
                   onClick={() => onUpdateSettings({ totalRounds: rounds })}
-                  className={`font-num rounded py-1.5 text-xs font-bold transition-colors ${
+                  className={`font-num rounded py-1.5 text-xs font-bold transition-colors duration-75 active:scale-[0.98] ${
                     room.settings.totalRounds === rounds
                       ? 'bg-[#c99b44] text-[#1a1008]'
                       : 'bg-[#26180f] text-[#bca585] hover:bg-[#382417]'
@@ -224,7 +233,7 @@ export const RoomLobbyModal: React.FC<RoomLobbyModalProps> = ({
               type="button"
               disabled={!isHost}
               onClick={() => onUpdateSettings({ kamoMode: !room.settings.kamoMode })}
-              className={`rounded py-1.5 text-xs font-bold transition-colors ${
+              className={`rounded py-1.5 text-xs font-bold transition-colors duration-75 active:scale-[0.98] ${
                 room.settings.kamoMode
                   ? 'bg-[#c99b44] text-[#1a1008]'
                   : 'bg-[#26180f] text-[#bca585] hover:bg-[#382417]'
@@ -240,7 +249,7 @@ export const RoomLobbyModal: React.FC<RoomLobbyModalProps> = ({
               type="button"
               disabled={!isHost}
               onClick={() => onUpdateSettings({ spectatorCanPeek: !room.settings.spectatorCanPeek })}
-              className={`rounded py-1.5 text-xs font-bold transition-colors ${
+              className={`rounded py-1.5 text-xs font-bold transition-colors duration-75 active:scale-[0.98] ${
                 room.settings.spectatorCanPeek
                   ? 'bg-[#c99b44] text-[#1a1008]'
                   : 'bg-[#26180f] text-[#bca585] hover:bg-[#382417]'
@@ -278,7 +287,7 @@ export const RoomLobbyModal: React.FC<RoomLobbyModalProps> = ({
                         seatAIProfiles: [profile.id, profile.id, profile.id, profile.id],
                       })
                     }
-                    className={`flex items-center justify-between gap-1 rounded px-2 py-1.5 text-xs font-bold transition-colors ${
+                    className={`flex items-center justify-between gap-1 rounded px-2 py-1.5 text-xs font-bold transition-colors duration-75 active:scale-[0.98] ${
                       active
                         ? isSaobi
                           ? 'bg-[#c74f97] text-[#fff2fa]'
@@ -371,7 +380,7 @@ export const RoomLobbyModal: React.FC<RoomLobbyModalProps> = ({
                             aria-label={`${WIND_LABELS[p.seatIndex]} AI 设为${profile.label}`}
                             aria-pressed={seatActive}
                             onClick={() => handleSeatDifficultyChange(p.seatIndex, profile.id)}
-                            className={`rounded py-1 text-[10px] font-bold transition-colors ${
+                            className={`rounded py-1 text-[10px] font-bold transition-colors duration-75 active:scale-[0.98] ${
                               seatActive
                                 ? isSaobi
                                   ? 'bg-[#c74f97] text-[#fff2fa]'

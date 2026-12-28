@@ -202,8 +202,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 onToggle={() => onChange({ trainingMode: !settings.trainingMode })}
               />
               <ToggleRow
-                label="出牌大图提示"
-                desc="对手或自己出牌时在屏幕上方弹出高清大号麻将提示"
+                label="出牌牌面提示"
+                desc="对手或自己出牌时在中央骰子区弹出精简方形牌面提示"
                 checked={settings.showDiscardPreview}
                 onToggle={() => onChange({ showDiscardPreview: !settings.showDiscardPreview })}
               />

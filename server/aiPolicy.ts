@@ -259,7 +259,10 @@ export interface RecordedDecisionSample {
   playerActionId: number;
 }
 
-/** 对整局真人玩家的全部关键决策做单次批量神经网络复盘检讨，统计一致率、恶手/疑问手及期望分曲线。 */
+const REVIEW_INFER_BATCH_SIZE = 2;
+const yieldEventLoop = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
+
+/** 对整局真人玩家的全部关键决策做分片异步神经网络复盘检讨，避免单次大批量推理阻塞事件循环。 */
 export async function analyzeRoundDecisions(
   policy: GameAIPolicy,
   samples: RecordedDecisionSample[],
@@ -267,7 +270,14 @@ export async function analyzeRoundDecisions(
   const freeSamples = samples.filter((s) => s.view.legalActions.length > 1);
   if (freeSamples.length === 0) return null;
 
-  const preds = await policy.predict(freeSamples.map((s) => s.view));
+  await yieldEventLoop();
+  const preds: GameAIPrediction[] = [];
+  for (let start = 0; start < freeSamples.length; start += REVIEW_INFER_BATCH_SIZE) {
+    if (start > 0) await yieldEventLoop();
+    const chunk = freeSamples.slice(start, start + REVIEW_INFER_BATCH_SIZE);
+    const chunkPreds = await policy.predict(chunk.map((s) => s.view));
+    preds.push(...chunkPreds);
+  }
   const decisions: PaipuAIDecisionReview[] = [];
   let top1Matches = 0;
   let top3Matches = 0;

@@ -998,3 +998,158 @@ test('情绪推理返回时已进入下一巡就丢弃；没装神经网络策�
   await settle(); await settle();
   assert.equal(plainEvents.length, 0);
 });
+
+test('胡牌时先广播 round_end 状态再异步分片跑牌谱 AI 复盘，绝不同步阻塞胡牌响应', async t => {
+  const order: string[] = [];
+  const saved: PaipuRecord[] = [];
+  let reviewed = false;
+  const fakePolicy: GameAIPolicy = {
+    name: 'hu-latency-test',
+    async predict(views) {
+      order.push(`predict:${views.length}`);
+      return views.map((v): GameAIPrediction => ({
+        id: v.legalActionIds[0] ?? 0,
+        action: v.legalActions[0] ?? ({ type: 'pass' } as GameAIPrediction['action']),
+        value: 0,
+      }));
+    },
+    async release() {},
+  };
+  const manager = new RoomManager(
+    {
+      recordRoundStats: () => order.push('stats'),
+      recordFightStat: () => {},
+      savePaipuRecord: (rec) => {
+        order.push('paipu');
+        saved.push(rec);
+      },
+      updatePaipuAIReview: () => {
+        order.push('review');
+        reviewed = true;
+        return true;
+      },
+    },
+    fakePolicy,
+  );
+  t.after(() => manager.destroy());
+
+  const room = manager.createRoom(host, { isSinglePlayer: true, settings: { birdCount: 0 } });
+  const sentPayloads: Record<string, unknown>[] = [];
+  const fakeWs = {
+    readyState: 1,
+    send: (raw: string) => {
+      const msg = JSON.parse(raw) as Record<string, unknown>;
+      if (msg.type === 'room:state' && (msg.state as { phase?: string })?.phase === 'round_end') {
+        order.push('broadcast:round_end');
+      }
+      sentPayloads.push(msg);
+    },
+  } as unknown as WebSocket;
+  room.clients.set(host.id, { ws: fakeWs, userId: host.id, username: host.username, roomCode: room.roomCode });
+  room.phase = 'playing';
+  room.wall = [16, 17, 18, 19, 20, 21];
+  room.wallSlots = [0, 1, 2, 3, 4, 5];
+  room.seats[0].hadFirstTurn = true;
+  room.seats[0].hand = [...ready];
+  room.seats[0].drawnTile = 25;
+  room.currentTurnSeat = 0;
+  room.turnPhase = 'discard';
+
+  // 先产生一条自由决策进入复盘采样队列
+  manager.handlePlayerDiscard(room.roomCode, host.id, 25);
+  room.turnPhase = 'discard';
+  room.currentTurnSeat = 0;
+  room.seats[0].hand = [...ready];
+  room.seats[0].drawnTile = 15;
+
+  order.length = 0;
+  manager.handlePlayerSelfAction(room.roomCode, host.id, 'hu');
+
+  // 同步阶段必须先推送 round_end，且此时尚未同步触发任何 ONNX 推理
+  assert.equal(order[0], 'broadcast:round_end');
+  assert.ok(!order.some((x) => x.startsWith('predict:')), '胡牌同步路径不应执行 ONNX 复盘推理');
+  assert.equal(saved.length, 1);
+
+  // 等待后台异步复盘完成后，再回填 AI 复盘
+  await manager.flushPendingReviews();
+  assert.equal(reviewed, true);
+  assert.ok(order.some((x) => x.startsWith('predict:')));
+});
+
+test('响应阶段真人抢先点胡或碰且 AI 仍在推理时，AI 推理完成后立即 0ms 结算不挂起不延迟', async t => {
+  let releaseAi!: () => void;
+  const aiGate = new Promise<void>((r) => { releaseAi = r; });
+  const slowPolicy: GameAIPolicy = {
+    name: 'slow-react-test',
+    async predict(views) {
+      await aiGate;
+      return views.map((v): GameAIPrediction => {
+        const passId = v.legalActionIds.find((id) => v.legalActions[v.legalActionIds.indexOf(id)]?.type === 'pass') ?? v.legalActionIds[0] ?? 0;
+        return {
+          id: passId,
+          action: { type: 'pass' } as GameAIPrediction['action'],
+          value: 0,
+        };
+      });
+    },
+    async release() {},
+  };
+  const manager = new RoomManager(undefined, slowPolicy);
+  t.after(() => manager.destroy());
+
+  const room = manager.createRoom(host, { isSinglePlayer: true, settings: { birdCount: 0 } });
+  room.phase = 'playing';
+  room.wall = [16, 17, 18, 19, 20, 21];
+  room.wallSlots = [0, 1, 2, 3, 4, 5];
+  for (const s of room.seats) s.hadFirstTurn = true;
+  // 1 号位 AI 弃出 0（一万），0 号位真人可碰，2 号位 AI 也可碰
+  room.seats[0].hand = [0, 0, 3, 4, 5, 9, 10, 11, 18, 19, 20, 22, 23];
+  room.seats[1].hand = [1, 2, 5, 6, 8, 10, 12, 14, 17, 19, 21, 23, 26];
+  room.seats[1].drawnTile = 0;
+  room.seats[2].hand = [0, 0, 4, 5, 6, 12, 13, 14, 21, 22, 23, 24, 25];
+  room.seats[3].hand = [...loose];
+  room.currentTurnSeat = 1;
+  room.turnPhase = 'discard';
+
+  manager['executeDiscard'](room, 1, 0);
+  assert.equal(room.turnPhase, 'react');
+
+  // 真人在 AI ONNX 推理完成前抢先点击「碰」
+  manager.handlePlayerReaction(room.roomCode, host.id, 'peng');
+  assert.equal(room.turnPhase, 'react', '等待 AI 推理写回响应');
+
+  // 放行 AI 推理后必须立即完成碰牌结算，绝不因旧 hasHumanReactor 标记挂起或等待 aiTimer
+  releaseAi();
+  await settle(); await settle(); await settle();
+  assert.equal(room.turnPhase, 'discard');
+  assert.equal(room.currentTurnSeat, 0);
+  assert.equal(room.seats[0].melds.length, 1);
+  assert.equal(room.seats[0].melds[0].type, 'peng');
+});
+
+test('updateSettings 仅向发起修改的房主连接回执 ackRequestId', t => {
+  const { manager, room, code } = fixture(t);
+  room.phase = 'lobby';
+  const hostMsgs: Record<string, unknown>[] = [];
+  const peerMsgs: Record<string, unknown>[] = [];
+  room.clients.set(host.id, {
+    ws: { readyState: 1, send: (raw: string) => hostMsgs.push(JSON.parse(raw)) } as unknown as WebSocket,
+    userId: host.id,
+    username: host.username,
+    roomCode: code,
+  });
+  room.clients.set('test-1', {
+    ws: { readyState: 1, send: (raw: string) => peerMsgs.push(JSON.parse(raw)) } as unknown as WebSocket,
+    userId: 'test-1',
+    username: '牌友1',
+    roomCode: code,
+  });
+
+  manager.updateSettings(code, host.id, { totalRounds: 8, kamoMode: false }, 'req_opt_42');
+  assert.equal(hostMsgs.length, 1);
+  assert.equal(peerMsgs.length, 1);
+  assert.equal(hostMsgs[0].ackRequestId, 'req_opt_42');
+  assert.equal(peerMsgs[0].ackRequestId, undefined);
+  assert.equal((hostMsgs[0].state as { settings: { totalRounds: number; kamoMode: boolean } }).settings.totalRounds, 8);
+  assert.equal((hostMsgs[0].state as { settings: { totalRounds: number; kamoMode: boolean } }).settings.kamoMode, false);
+});

@@ -3199,7 +3199,7 @@ export class MahjongSceneController {
       this.clearCenterDialProjection();
       return;
     }
-    const dialY = this.teahouse.tableTopY + 0.012;
+    const dialY = this.teahouse.tableTopY + 0.02;
     this._proj.set(0, dialY, 0).project(this.camera);
     if (this._proj.z < -1 || this._proj.z > 1) {
       this.clearCenterDialProjection();
@@ -3220,8 +3220,8 @@ export class MahjongSceneController {
 
     const qx = Math.round(Math.max(84, Math.min(w - 84, cx)) / 2) * 2;
     const qy = Math.round(Math.max(84, Math.min(h - 96, cy)) / 2) * 2;
-    const qw = Math.round(Math.max(96, Math.abs(rx - lx)) / 2) * 2;
-    const qh = Math.round(Math.max(64, Math.abs(by - ty)) / 2) * 2;
+    const qw = Math.round(Math.max(48, Math.abs(rx - lx)) / 2) * 2;
+    const qh = Math.round(Math.max(40, Math.abs(by - ty)) / 2) * 2;
     const key = `${qx},${qy},${qw},${qh}`;
     if (this.lastCenterDialKey !== key) {
       this.lastCenterDialKey = key;

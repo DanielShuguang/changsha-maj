@@ -654,11 +654,16 @@ export async function createAppServer(options: AppServerOptions = {}) {
           if (!ensureActiveRoomClient()) return;
           if (!rm.consumeRequestId(activeRoomCode!, authedUser.id, msg.requestId)) return;
           const rawPatch = (msg.settings && typeof msg.settings === 'object' ? msg.settings : {}) as Partial<RoomSettings>;
-          rm.updateSettings(activeRoomCode!, authedUser.id, {
-            ...rawPatch,
-            birdCount: 2,
-            aiThinkingMode: false,
-          });
+          rm.updateSettings(
+            activeRoomCode!,
+            authedUser.id,
+            {
+              ...rawPatch,
+              birdCount: 2,
+              aiThinkingMode: false,
+            },
+            typeof msg.requestId === 'string' ? msg.requestId : undefined,
+          );
           break;
         }
         case 'room:start': {

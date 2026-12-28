@@ -231,6 +231,8 @@ const ACTION_ANIMATION_MS = 480;
 const DOG_BARK_MS = 4200;
 /** 胡牌后等胡牌动画播完再让输家变狗 */
 const DOG_LOSE_DELAY_MS = 1400;
+/** 主动让出一次事件循环，保证 WebSocket 状态包先刷出后再跑 CPU 密集的纯 JS ONNX 推理 */
+const yieldEventLoop = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
 
 // Teahouse floor collision geometry (matches 3D scene!)
 const ROOM_HALF_SIZE = 7.2;
@@ -844,7 +846,12 @@ export class RoomManager {
   }
 
   /** 仅允许房主在大厅调整本场规则。 */
-  updateSettings(roomCode: string, userId: string, patch: Partial<RoomSettings>): void {
+  updateSettings(
+    roomCode: string,
+    userId: string,
+    patch: Partial<RoomSettings>,
+    ackRequestId?: string,
+  ): void {
     const room = this.getRoom(roomCode);
     // 对局中冻结规则，避免响应时与结算时的卡摸和鸟数不同。
     if (!room || room.phase !== 'lobby' || room.hostUserId !== userId) return;
@@ -875,7 +882,11 @@ export class RoomManager {
       }
     }
     room.settings.aiThinkingMode = false;
-    this.broadcastState(room);
+    this.broadcastState(
+      room,
+      undefined,
+      ackRequestId ? { userId, requestId: ackRequestId } : undefined,
+    );
   }
 
   setSpectatorSeat(roomCode: string, userId: string, seatIndex: number): void {
@@ -1955,20 +1966,35 @@ export class RoomManager {
     baseComplexity: number,
   ): Promise<void> {
     let maxComplexity = Math.max(baseComplexity, 3);
+    // 先让出一次事件循环，确保 beginReactPhase 的胡/碰/吃按钮立刻推到前端再跑 ONNX
+    await yieldEventLoop();
+    if (room.turnId !== turnId || room.phase !== 'playing' || room.turnPhase !== 'react') return;
+
+    const remainingSeats = seats.filter((s) => !room.submittedReactions.has(s));
+    const alreadyWon = [...room.submittedReactions.values()].some((c) => c.action === 'hu');
+    const needSeats = alreadyWon
+      ? remainingSeats.filter((s) => Boolean(room.pendingReactions.get(s)?.canHu))
+      : remainingSeats;
+
+    if (needSeats.length === 0) {
+      this.scheduleAIReactionResolution(room, turnId, hasHumanReactor, maxComplexity);
+      return;
+    }
+
     try {
       const policy = await this.resolveRoomAIPolicy(room);
       if (policy) {
-        const views = seats.map((s) => this.buildPlayerView(room, s));
+        const views = needSeats.map((s) => this.buildPlayerView(room, s));
         const preds = await policy.predict(views);
         if (room.turnId !== turnId || room.phase !== 'playing' || room.turnPhase !== 'react') return;
-        for (let i = 0; i < seats.length; i++) {
-          if (room.submittedReactions.has(seats[i])) continue;
-          const seatDiff = getSeatAIDifficulty(room.settings, seats[i]);
+        for (let i = 0; i < needSeats.length; i++) {
+          if (room.submittedReactions.has(needSeats[i])) continue;
+          const seatDiff = getSeatAIDifficulty(room.settings, needSeats[i]);
           preds[i] = await predictWithThinking(policy, views[i], false, preds[i], seatDiff);
         }
         if (room.turnId !== turnId || room.phase !== 'playing' || room.turnPhase !== 'react') return;
-        for (let i = 0; i < seats.length; i++) {
-          const seatIdx = seats[i];
+        for (let i = 0; i < needSeats.length; i++) {
+          const seatIdx = needSeats[i];
           if (room.submittedReactions.has(seatIdx)) continue;
           const fresh = this.getSeatActionSpace(room, seatIdx);
           const action = decodeAction(fresh, preds[i].id);
@@ -1993,7 +2019,7 @@ export class RoomManager {
 
     if (room.turnId !== turnId || room.phase !== 'playing' || room.turnPhase !== 'react') return;
     // 兜底任何未成功写入的电脑座位
-    for (const seatIdx of seats) {
+    for (const seatIdx of needSeats) {
       if (room.submittedReactions.has(seatIdx)) continue;
       const react = room.pendingReactions.get(seatIdx);
       if (!react) continue;
@@ -2009,17 +2035,35 @@ export class RoomManager {
     this.scheduleAIReactionResolution(room, turnId, hasHumanReactor, maxComplexity);
   }
 
-  /** 若响应方全为电脑（或电脑已胡且无真人胡权），按自然节奏结算响应。 */
+  /** 若响应方全为电脑（或真人已提交响应/电脑已胡且无真人胡权），按自然节奏或即时结算响应。 */
   private scheduleAIReactionResolution(
     room: InternalRoom,
     turnId: number,
-    hasHumanReactor: boolean,
+    _hasHumanReactor: boolean,
     maxReactComplexity: number,
   ): void {
-    const waitingHuman = [...room.pendingReactions].some(([idx, r]) => r.canHu && !room.submittedReactions.has(idx));
-    const autoHu = [...room.submittedReactions.values()].some((c) => c.action === 'hu');
+    const allSubmitted = room.submittedReactions.size === room.pendingReactions.size;
+    const waitingForHu = [...room.pendingReactions].some(
+      ([idx, r]) => r.canHu && !room.submittedReactions.has(idx),
+    );
+    const hasWin = [...room.submittedReactions.values()].some((c) => c.action === 'hu');
+    const humanSubmitted = [...room.submittedReactions.keys()].some((idx) => {
+      const s = room.seats[idx];
+      return !s.isAI && !s.isManaged;
+    });
+    const hasUnsubmittedHuman = [...room.pendingReactions.entries()].some(([idx, r]) => {
+      if (room.submittedReactions.has(idx)) return false;
+      const s = room.seats[idx];
+      return !s.isAI && (!s.isManaged || Boolean(r.canHu));
+    });
 
-    if (!hasHumanReactor || (autoHu && !waitingHuman)) {
+    // 真人已主动点下胡/碰/吃/杠/过且不再需要等他人时立刻结算，绝不叠加 AI 思考延迟或漏结算
+    if (humanSubmitted && (allSubmitted || (hasWin && !waitingForHu))) {
+      this.resolveReactions(room);
+      return;
+    }
+
+    if (!hasUnsubmittedHuman || (hasWin && !waitingForHu)) {
       const hasNonPassAction = [...room.submittedReactions.values()].some((c) => c.action !== 'pass');
       const reactDelay = hasNonPassAction
         ? computeAIThinkDelayMs(
@@ -2474,16 +2518,6 @@ export class RoomManager {
       number,
     ];
 
-    for (let i = 0; i < 4; i++) {
-      const player = room.seats[i];
-      const win = wins.find(w => w.winnerSeat === i);
-      if (player.userId && !player.isAI) {
-        this.store.recordRoundStats(player.userId, {
-          won: !!win, daHu: !!win && win.basePoints > 1, scoreDelta: roundDeltas[i],
-        });
-      }
-    }
-
     const isGangShangPao = source === 'discard' && !!room.lastDiscard?.dice;
     const winSource: SettlementWinSource =
       room.seaTile !== undefined
@@ -2643,8 +2677,20 @@ export class RoomManager {
       this.setAnim(room, 'hu', win.winnerSeat, loserSeat ?? undefined, win.winningTile, win.fanNames.join(' · '));
     }
     room.turnId++;
-    this.persistRoundPaipu(room, room.settlement);
+    // 先把胡牌结果推送给所有客户端，再落盘战绩与牌谱、并在下一轮事件循环异步启动 AI 复盘，避免卡死胡牌响应
     this.broadcastState(room);
+    for (let i = 0; i < 4; i++) {
+      const player = room.seats[i];
+      const win = wins.find((w) => w.winnerSeat === i);
+      if (player.userId && !player.isAI) {
+        this.store.recordRoundStats(player.userId, {
+          won: !!win,
+          daHu: !!win && win.basePoints > 1,
+          scoreDelta: roundDeltas[i],
+        });
+      }
+    }
+    this.persistRoundPaipu(room, room.settlement);
   }
 
   /** 海底放弃或无人和牌后结束本局。 */
@@ -2746,15 +2792,15 @@ export class RoomManager {
       playerSnapshots,
       matchSummary,
     };
+    room.turnId++;
+    this.broadcastState(room);
     for (let i = 0; i < 4; i++) {
       const s = room.seats[i];
       if (s.userId && !s.isAI) {
         this.store.recordRoundStats(s.userId, { won: false, daHu: false, scoreDelta: roundDeltas[i] });
       }
     }
-    room.turnId++;
     this.persistRoundPaipu(room, room.settlement);
-    this.broadcastState(room);
   }
 
   /** 累计本场各局战绩；达到设定局数时生成完整终局输赢总账。 */
@@ -2958,13 +3004,14 @@ export class RoomManager {
       };
       this.store.savePaipuRecord(record);
 
-      // 异步批量执行神经网络复盘检讨，不阻塞结算推送，完成后回填到牌谱记录。
+      // 让出事件循环后再分片执行神经网络复盘检讨，绝不阻塞胡牌结算推送与后续按键响应。
       const policy = this.aiPolicy;
       const samples = room.roundDecisionLogs[seat.seatIndex].slice();
       if (policy && this.store.updatePaipuAIReview && samples.length > 0) {
         const uid = seat.userId;
         const recId = record.id;
-        const task = analyzeRoundDecisions(policy, samples)
+        const task = yieldEventLoop()
+          .then(() => analyzeRoundDecisions(policy, samples))
           .then((review) => {
             if (review) this.store.updatePaipuAIReview?.(uid, recId, review);
           })
@@ -3095,9 +3142,20 @@ export class RoomManager {
    */
   private async refreshSeatEmotions(room: InternalRoom): Promise<void> {
     if (!this.shouldUseNeuralPolicyForRoom(room)) return;
+    // 真人处于可胡响应窗口时跳过纯装饰性的猫情绪推理，让主线程优先响应胡牌点击
+    if (
+      room.turnPhase === 'react' &&
+      [...room.pendingReactions.entries()].some(
+        ([idx, r]) => r.canHu && !room.seats[idx].isAI && !room.submittedReactions.has(idx),
+      )
+    ) {
+      return;
+    }
     const turnId = room.turnId;
     const stale = () => room.turnId !== turnId || room.phase !== 'playing';
     try {
+      await yieldEventLoop();
+      if (stale()) return;
       const policy = await this.resolveGen4AdvisorPolicy(room);
       if (!policy || stale()) return;
       const views = room.seats
@@ -3447,16 +3505,23 @@ export class RoomManager {
     ws.send(JSON.stringify({ type: 'room:state', state, serverTime: Date.now(), silent: true }));
   }
 
-  /** 广播连接各自可见的快照，并携带服务端时钟（可指定对某重连/新入连接静默免重播动画）。 */
-  private broadcastState(room: InternalRoom, silentUserId?: string): void {
+  /** 广播连接各自可见的快照，并携带服务端时钟（可指定对某重连/新入连接静默免重播动画，或回执乐观请求号）。 */
+  private broadcastState(
+    room: InternalRoom,
+    silentUserId?: string,
+    ack?: { userId: string; requestId: string },
+  ): void {
     const now = Date.now();
     for (const [uid, client] of room.clients.entries()) {
       if (client.ws.readyState === 1) {
         const snapshot = this.buildSnapshotForUser(room, uid);
-        const payload =
-          uid === silentUserId
-            ? { type: 'room:state', state: snapshot, serverTime: now, silent: true }
-            : { type: 'room:state', state: snapshot, serverTime: now };
+        const payload: Record<string, unknown> = {
+          type: 'room:state',
+          state: snapshot,
+          serverTime: now,
+        };
+        if (uid === silentUserId) payload.silent = true;
+        if (ack && uid === ack.userId) payload.ackRequestId = ack.requestId;
         client.ws.send(JSON.stringify(payload));
       }
     }
