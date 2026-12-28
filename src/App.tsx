@@ -488,6 +488,7 @@ export default function App() {
         ctrl.setLabelsEnabled(labelsEnabledRef.current);
         ctrl.setTingMarkersVisible(tingMarkersRef.current);
         ctrl.setTitleOverview(titleOverviewRef.current);
+        ctrl.setTitleHeroCat(userRef.current?.catConfig ?? null);
         ctrl.setSelectedHandKey(selectedKeyRef.current);
         sceneRef.current = ctrl;
         if (roomRef.current) {
@@ -549,6 +550,10 @@ export default function App() {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sendWs, updateSettings]);
+
+  useEffect(() => {
+    sceneRef.current?.setTitleHeroCat(user?.catConfig ?? null);
+  }, [user?.catConfig]);
 
   const handleDiscardTile = useCallback(
     (code: TileCode): boolean => {

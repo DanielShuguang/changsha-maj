@@ -1153,3 +1153,63 @@ test('updateSettings 仅向发起修改的房主连接回执 ackRequestId', t =>
   assert.equal((hostMsgs[0].state as { settings: { totalRounds: number; kamoMode: boolean } }).settings.totalRounds, 8);
   assert.equal((hostMsgs[0].state as { settings: { totalRounds: number; kamoMode: boolean } }).settings.kamoMode, false);
 });
+
+test('胡牌者或摸海底流局者成为下一局庄家，无人摸海底流局则顺延下家', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+
+  // 1. 庄家为 0 号位，2 号位摸海底未胡自动打出后流局 -> 下一局庄家必须是摸海底的 2 号位
+  {
+    const { manager, room, code } = fixture(t);
+    room.dealerSeat = 0;
+    room.wall = [6];
+    room.wallSlots = [107];
+    room.seats[1].hand = [...loose];
+    room.seats[2].hand = [...ready];
+    room.seats[3].hand = [...loose];
+    room.seats[0].drawnTile = 25;
+    manager.handlePlayerDiscard(code, host.id, 25);
+    assert.equal(room.turnPhase, 'haidi');
+    assert.equal(room.currentTurnSeat, 2);
+    manager.handlePlayerSelfAction(code, 'test-2', 'haidi');
+    t.mock.timers.tick(1200);
+    assert.equal(room.phase, 'round_end');
+    assert.equal(room.settlement?.winSource, 'draw');
+    assert.equal(room.dealerSeat, 2, '摸海底流局后应由摸海底的 2 号位接任下局庄家');
+  }
+
+  // 2. 庄家为 0 号位，2 号位摸海底打出后被 3 号位海底炮胡牌 -> 下一局庄家是胡牌的 3 号位
+  {
+    const { manager, room, code } = fixture(t);
+    room.dealerSeat = 0;
+    room.wall = [15];
+    room.wallSlots = [107];
+    room.seats[1].hand = [...loose];
+    room.seats[2].hand = [...ready];
+    room.seats[3].hand = [...ready];
+    room.seats[0].drawnTile = 25;
+    manager.handlePlayerDiscard(code, host.id, 25);
+    manager.handlePlayerSelfAction(code, 'test-2', 'haidi');
+    manager.handlePlayerSelfAction(code, 'test-2', 'pass');
+    manager.handlePlayerReaction(code, 'test-3', 'hu');
+    assert.equal(room.phase, 'round_end');
+    assert.equal(room.settlement?.winSource, 'haidi_pao');
+    assert.equal(room.dealerSeat, 3, '海底炮时应由胡牌的 3 号位接任下局庄家');
+  }
+
+  // 3. 庄家为 0 号位，无人摸海底流局 -> 顺延下一位（1 号位）
+  {
+    const { manager, room, code } = fixture(t);
+    room.dealerSeat = 0;
+    room.wall = [6];
+    room.wallSlots = [107];
+    room.seats[1].hand = [...loose];
+    room.seats[2].hand = [...ready];
+    room.seats[3].hand = [...loose];
+    room.seats[0].drawnTile = 25;
+    manager.handlePlayerDiscard(code, host.id, 25);
+    manager.handlePlayerSelfAction(code, 'test-2', 'pass');
+    assert.equal(room.phase, 'round_end');
+    assert.equal(room.settlement?.winSource, 'draw');
+    assert.equal(room.dealerSeat, 1, '无人摸海底流局时顺延下一位庄家');
+  }
+});

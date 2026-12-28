@@ -25,6 +25,7 @@ export interface RuleContext {
   dealerSeat: number;
   wall: TileCode[];
   seaTile?: TileCode;
+  seaDrawerSeat?: number;
   passedSelfHu: boolean;
 }
 

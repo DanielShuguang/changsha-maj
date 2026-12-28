@@ -173,6 +173,7 @@ interface InternalRoom {
   qishouQueue: { seat: number; types: string[] }[];
   seaQueue: number[];
   seaTile?: TileCode;
+  seaDrawerSeat?: number;
   turnDeadline: number;
   turnDurationSec: number;
   seats: [InternalSeat, InternalSeat, InternalSeat, InternalSeat];
@@ -1068,6 +1069,7 @@ export class RoomManager {
     room.qishouQueue = [];
     room.seaQueue = [];
     room.seaTile = undefined;
+    room.seaDrawerSeat = undefined;
     const deck = createShuffledDeck();
     const deal = dealOpening(deck, room.dealerSeat);
     const slots = openWall(room.dealerSeat, room.dice);
@@ -1526,18 +1528,18 @@ export class RoomManager {
       Boolean(this.computeSelfActions(room, active.seatIndex)?.canHu);
 
     if ((active.isAI || active.isManaged) && !waitingHumanHu) {
-      let delayMs = room.isWatchAIOnly ? 1850 : 1700;
+      let delayMs = room.isWatchAIOnly ? 1600 : 1450;
       const isForced =
         active.gangRevealTiles.length > 0 ||
         ((active.isKaiShaiLocked || room.seaTile !== undefined) && active.drawnTile !== null);
       if (isForced) {
-        delayMs = 1280;
+        delayMs = 1050;
       } else {
         const selfOpts = this.computeSelfActions(room, active.seatIndex);
         if (active.isAI && selfOpts?.canHu) {
-          delayMs = 1050;
+          delayMs = 950;
         } else if (active.isAI && this.shouldUseNeuralPolicyForRoom(room)) {
-          // 拟人化从容思考波动（约 1.8s ~ 2.2s），给玩家留足读牌河与规划时间
+          // 拟人化明快思考波动（约 1.4s ~ 1.6s），兼顾流畅度与读牌空间
           const variedComplexity = 2 + ((room.turnId + active.seatIndex) % 4);
           delayMs = computeAIThinkDelayMs(variedComplexity, room.wall.length, room.isWatchAIOnly, false);
         } else {
@@ -2604,6 +2606,7 @@ export class RoomManager {
     room.seaQueue.shift();
     if (!draw || !isTing(seat.hand, seat.melds)) return this.askSea(room);
     room.seaTile = room.wall[0];
+    room.seaDrawerSeat = seat.seatIndex;
     this.pushPaipuAction(room, {
       seat: seat.seatIndex,
       type: 'haidi',
@@ -2853,7 +2856,8 @@ export class RoomManager {
 
     const roundDealerSeat = room.dealerSeat;
     room.phase = 'round_end';
-    room.dealerSeat = (room.dealerSeat + 1) % 4;
+    // 本局若有人摸了海底则由摸海底者接任下局庄家；无人摸海底则顺延下一位
+    room.dealerSeat = room.seaDrawerSeat ?? (room.dealerSeat + 1) % 4;
     const roundDeltas = [0, 1, 2, 3].map(
       (i) => room.seats[i].score - (room.roundStartScores[i] ?? room.seats[i].score),
     ) as [number, number, number, number];

@@ -909,7 +909,9 @@ export const SettlementModal: React.FC<SettlementModalProps> = ({
               ? `本场 ${totalRounds} 局已全部完成，点击「再来一场」将重置分数开启新一场`
               : st.wins.length > 0
                 ? '抓鸟规则：1/5/9 命中赢家，2/6 下家，3/7 对家，4/8 上家，每中一次翻倍'
-                : '荒庄流局自动顺延下一位庄家'}
+                : st.seaTile !== null && st.seaTile !== undefined
+                  ? '荒庄流局：摸海底者接任下一局庄家'
+                  : '荒庄流局：无人摸海底，顺延下一位庄家'}
           </span>
           <div className="ml-auto flex flex-wrap items-center gap-2">
             {onTogglePeekBoard && (

@@ -149,6 +149,7 @@ export class RuleAdapter {
       s.seaQueue.shift();
       if (action.type === 'haidi') {
         s.seaTile = s.wall[0];
+        s.seaDrawerSeat = action.seat;
         this.draw(action.seat);
       } else if (s.seaQueue.length) s.currentTurnSeat = s.seaQueue[0];
       else this.finish('draw', null, []);
@@ -377,7 +378,7 @@ export class RuleAdapter {
     s.result = {
       winSource: sea ? (loser === null ? 'haidi_self' : 'haidi_pao') : source, wins,
       loserSeat: loser, scoreDeltas, winScoreDeltas: deltas, bonusScoreDeltas,
-      nextDealerSeat: wins[0]?.winnerSeat ?? (s.dealerSeat + 1) % 4,
+      nextDealerSeat: wins[0]?.winnerSeat ?? s.seaDrawerSeat ?? (s.dealerSeat + 1) % 4,
     };
   }
 }

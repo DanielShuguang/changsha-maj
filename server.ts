@@ -1,4 +1,5 @@
 import express from 'express';
+import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { WebSocketServer, type WebSocket } from 'ws';
@@ -96,6 +97,8 @@ export interface AppServerOptions {
   roomManager?: RoomManager;
   aiPolicy?: GameAIPolicy | null;
   attachVite?: boolean;
+  /** 启动时先监听端口，再异步后台加载 ONNX 模型，避免 Cloud Run 启动探针超时或冷启动峰值内存过高。 */
+  deferPolicyLoad?: boolean;
   verifyIdToken?: (
     token: string,
   ) => Promise<{ uid: string; name?: string; email?: string; emailVerified?: boolean }>;
@@ -109,22 +112,38 @@ export async function createAppServer(options: AppServerOptions = {}) {
 
   let ownedPolicy: GameAIPolicy | null = null;
   let aiLoadError: string | null = null;
-  if (options.aiPolicy !== undefined) {
-    rm.setAIPolicy(options.aiPolicy);
-  } else if (!rm.getAIPolicy()) {
+  let closing = false;
+  let policyLoadPromise: Promise<void> | null = null;
+
+  const loadPolicyOnce = async (): Promise<void> => {
     try {
-      ownedPolicy = await loadDefaultGamePolicy();
-      if (ownedPolicy) {
-        rm.setAIPolicy(ownedPolicy);
+      const loaded = await loadDefaultGamePolicy();
+      if (closing) {
+        if (loaded) await loaded.release().catch(() => {});
+        return;
+      }
+      if (loaded) {
+        ownedPolicy = loaded;
+        rm.setAIPolicy(loaded);
         console.log(
-          `[AI] 已接入 ONNX 实战策略 ${ownedPolicy.name} (${ownedPolicy.modelPath}, epoch=${ownedPolicy.info?.epoch ?? '?'})`,
+          `[AI] 已接入 ONNX 实战策略 ${loaded.name} (${loaded.modelPath}, epoch=${loaded.info?.epoch ?? '?'})`,
         );
       } else {
-        aiLoadError = '未检测到可用模型目录 (models/gen51)';
+        aiLoadError = '未检测到可用模型目录 (models/gen42)';
       }
     } catch (err) {
       aiLoadError = err instanceof Error ? err.message : String(err);
       console.error('[AI] ONNX 模型加载失败，回退内置规则策略:', err);
+    }
+  };
+
+  if (options.aiPolicy !== undefined) {
+    rm.setAIPolicy(options.aiPolicy);
+  } else if (!rm.getAIPolicy()) {
+    if (options.deferPolicyLoad) {
+      // 延迟到 server.listen() 成功后由调用方触发，确保端口毫秒级就绪
+    } else {
+      await loadPolicyOnce();
     }
   }
 
@@ -580,6 +599,12 @@ export async function createAppServer(options: AppServerOptions = {}) {
 
       if (type === 'auth') {
         const token = typeof msg.token === 'string' ? msg.token : null;
+        if (authedUser && token && token === cookies[COOKIE_NAME]) {
+          if (ws.readyState === 1) {
+            ws.send(JSON.stringify({ type: 'auth:ok', userId: authedUser.id }));
+          }
+          return;
+        }
         try {
           const user = await store.getUserByTokenAsync(token);
           if (user) {
@@ -779,47 +804,69 @@ export async function createAppServer(options: AppServerOptions = {}) {
   // ==================== VITE DEV / PROD STATIC ====================
 
   let vite: { middlewares: express.RequestHandler; close: () => Promise<void> } | null = null;
+  const mountProdStatic = () => {
+    const distDir = path.resolve(process.cwd(), 'dist');
+    app.use(
+      '/assets',
+      express.static(path.join(distDir, 'assets'), {
+        maxAge: '1y',
+        immutable: true,
+      }),
+    );
+    app.use(
+      express.static(distDir, {
+        setHeaders: (res, filePath) => {
+          if (filePath.endsWith('index.html') || filePath.endsWith('sw.js')) {
+            res.setHeader('Cache-Control', 'no-cache');
+          }
+        },
+      }),
+    );
+    app.use((req, res, next) => {
+      if (
+        req.method !== 'GET' ||
+        req.path.startsWith('/api') ||
+        req.path.startsWith('/ws') ||
+        req.path.startsWith('/assets/')
+      ) {
+        next();
+        return;
+      }
+      res.setHeader('Cache-Control', 'no-cache');
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+  };
+
   if (attachVite) {
     if (process.env.NODE_ENV === 'production') {
-      const distDir = path.resolve(process.cwd(), 'dist');
-      app.use(
-        '/assets',
-        express.static(path.join(distDir, 'assets'), {
-          maxAge: '1y',
-          immutable: true,
-        }),
-      );
-      app.use(
-        express.static(distDir, {
-          setHeaders: (res, filePath) => {
-            if (filePath.endsWith('index.html') || filePath.endsWith('sw.js')) {
-              res.setHeader('Cache-Control', 'no-cache');
-            }
-          },
-        }),
-      );
-      app.use((req, res, next) => {
-        if (
-          req.method !== 'GET' ||
-          req.path.startsWith('/api') ||
-          req.path.startsWith('/ws') ||
-          req.path.startsWith('/assets/')
-        ) {
-          next();
-          return;
-        }
-        res.setHeader('Cache-Control', 'no-cache');
-        res.sendFile(path.join(distDir, 'index.html'));
-      });
+      mountProdStatic();
     } else {
-      const { createServer: createViteServer } = await import('vite');
-      vite = await createViteServer({
-        server: { middlewareMode: true },
-        appType: 'spa',
-      });
-      app.use(vite.middlewares);
+      try {
+        const { createServer: createViteServer } = await import('vite');
+        vite = await createViteServer({
+          server: { middlewareMode: true },
+          appType: 'spa',
+        });
+        app.use(vite.middlewares);
+      } catch (err) {
+        // 生产镜像裁剪了 devDependencies 且未显式设置 NODE_ENV=production 时，自动回退静态 dist/
+        const distIndex = path.resolve(process.cwd(), 'dist', 'index.html');
+        if (fs.existsSync(distIndex)) {
+          console.warn('[Server] Vite 不可用，自动回退为静态 dist/ 托管模式');
+          mountProdStatic();
+        } else {
+          throw err;
+        }
+      }
     }
   }
+
+  const startBackgroundPolicyLoad = () => {
+    if (options.aiPolicy !== undefined || rm.getAIPolicy() || policyLoadPromise || closing) return;
+    policyLoadPromise = loadPolicyOnce().finally(() => {
+      policyLoadPromise = null;
+    });
+  };
 
   return {
     app,
@@ -827,7 +874,9 @@ export async function createAppServer(options: AppServerOptions = {}) {
     wss,
     store,
     roomManager: rm,
+    startBackgroundPolicyLoad,
     close: async () => {
+      closing = true;
       clearInterval(wsKeepAlive);
       for (const client of wss.clients) {
         try {
@@ -845,6 +894,9 @@ export async function createAppServer(options: AppServerOptions = {}) {
       }
       rm.destroy();
       await store.flushSaveAsync();
+      if (policyLoadPromise) {
+        await policyLoadPromise.catch(() => {});
+      }
       if (ownedPolicy) {
         if (rm.getAIPolicy() === ownedPolicy) rm.setAIPolicy(null);
         await ownedPolicy.release();
@@ -859,15 +911,26 @@ const isEntrypoint =
   path.resolve(process.argv[1]) === path.resolve(import.meta.filename);
 
 if (isEntrypoint) {
-  createAppServer()
-    .then(({ server, close }) => {
+  createAppServer({ deferPolicyLoad: true })
+    .then(({ server, close, startBackgroundPolicyLoad }) => {
+      let warmupTimer: ReturnType<typeof setTimeout> | null = null;
       server.listen(PORT, '0.0.0.0', () => {
         console.log(`岳麓茶馆 · 3D长沙麻将 server running on http://0.0.0.0:${PORT}`);
+        // 先让云端启动探针毫秒级通过，再异步在独立 Worker 线程预热查表与 ONNX 策略，全程 0 阻塞主线程
+        warmupTimer = setTimeout(() => {
+          warmupTimer = null;
+          startBackgroundPolicyLoad();
+        }, 150);
+        warmupTimer.unref();
       });
       let shuttingDown = false;
       const onSignal = (signal: string) => {
         if (shuttingDown) return;
         shuttingDown = true;
+        if (warmupTimer) {
+          clearTimeout(warmupTimer);
+          warmupTimer = null;
+        }
         console.log(`收到 ${signal}，正在优雅关闭并刷盘...`);
         void close().finally(() => process.exit(0));
       };

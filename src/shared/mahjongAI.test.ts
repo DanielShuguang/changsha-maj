@@ -225,9 +225,13 @@ test('AI 海底摸牌与动态思考时间 + 计算耗时性能验证', () => {
   assert.equal(shouldAIDrawSea(baseObs({ hand: loose, wallRemaining: 1 })), false);
 
   const simpleDelay = computeAIThinkDelayMs(1, 40, false, false);
+  const stdMinDelay = computeAIThinkDelayMs(2, 40, false, false);
+  const stdMaxDelay = computeAIThinkDelayMs(5, 40, false, false);
   const complexDelay = computeAIThinkDelayMs(9, 10, false, false);
   const reactDelay = computeAIThinkDelayMs(2, 30, false, true);
   assert.ok(simpleDelay >= 750, `expected human-friendly AI discard pace >= 750ms, got ${simpleDelay}ms`);
+  assert.ok(stdMinDelay >= 1400 && stdMinDelay <= 1600, `expected standard min delay in 1400-1600ms, got ${stdMinDelay}ms`);
+  assert.ok(stdMaxDelay >= 1400 && stdMaxDelay <= 1600, `expected standard max delay in 1400-1600ms, got ${stdMaxDelay}ms`);
   assert.ok(reactDelay >= 520, `expected human-friendly AI reaction pace >= 520ms, got ${reactDelay}ms`);
   assert.ok(complexDelay > simpleDelay);
 

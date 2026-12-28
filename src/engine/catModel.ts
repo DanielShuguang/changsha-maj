@@ -1205,7 +1205,7 @@ export function updateCatIdleAnimation(
   gazeYaw = 0,
   mood: 'neutral' | 'happy' | 'sad' | 'alert' = 'neutral',
   petTime = Infinity,
-  action: 'idle' | 'draw' | 'discard' | 'meld' | 'dice' = 'idle',
+  action: 'idle' | 'draw' | 'discard' | 'meld' | 'dice' | 'think' = 'idle',
   emotion: CatEmotionState = CALM,
 ): void {
   const t = elapsed * TEMPO[rig.config.breed] + phaseOffset;
@@ -1216,6 +1216,7 @@ export function updateCatIdleAnimation(
   // 极度恐惧时上身发抖（脚下不动），视线左右乱瞟
   const panic = THREE.MathUtils.smoothstep(fear, 0.7, 1);
   const tabby = isTabbyWhite(rig.config);
+  const thinking = action === 'think';
   const playing = action !== 'idle';
   const happy = mood === 'happy';
   const sad = mood === 'sad';
@@ -1230,30 +1231,39 @@ export function updateCatIdleAnimation(
   const extra = free ? idleExtras(cycle) : null;
   const pet = pulse(petTime, 0, 1.68);
   const delight = pulse(petTime, 0.05, 1.25);
-  const gaze = Math.sin(t * 1.22) * Math.max(0, Math.cos(t * 0.69)) ** 4;
-  const dart = panic * 0.2 * Math.sin(t * 3.1) * Math.sign(Math.sin(t * 0.9));
-  const yaw = THREE.MathUtils.clamp(gazeYaw + gaze * 0.1 + listen * 0.23 + (extra?.yaw ?? 0) + dart, -0.4, 0.4);
+  const gaze = thinking ? 0 : Math.sin(t * 1.22) * Math.max(0, Math.cos(t * 0.69)) ** 4;
+  const dart = thinking ? 0 : panic * 0.2 * Math.sin(t * 3.1) * Math.sign(Math.sin(t * 0.9));
+  const yaw = thinking
+    ? THREE.MathUtils.clamp(gazeYaw, -0.4, 0.4)
+    : THREE.MathUtils.clamp(gazeYaw + gaze * 0.1 + listen * 0.23 + (extra?.yaw ?? 0) + dart, -0.4, 0.4);
   const lift = (tabby ? -0.127 : -0.03) + (seated ? 0.067 : 0);
+  // 思考与犹豫时微微前倾点头，不再左右摇头或晃头
+  const thinkNodWave = 0.5 + 0.5 * Math.sin(t * 4.4);
+  const thinkNod = thinking ? 0.07 + 0.17 * thinkNodWave : 0;
+  const doubtNod = !thinking && doubt > 0 ? doubt * (0.06 + 0.09 * (0.5 + 0.5 * Math.sin(t * 3.6))) : 0;
   const pitch = (sad ? 0.19 : lift) - (happy ? 0.09 : 0) + 0.09 * drowse + (extra?.pitch ?? 0)
     - 0.16 * stretch - 0.105 * pet - 0.055 * listen + (action === 'discard' ? 0.11 : 0)
-    // 害怕缩头、犹豫低头看牌、开心抬头、沮丧耷拉
-    + 0.12 * fear + 0.1 * doubt - 0.08 * glad + 0.14 * gloom;
+    + thinkNod + doubtNod
+    // 害怕缩头、犹豫低头点头看牌、开心抬头、沮丧耷拉
+    + 0.12 * fear + 0.05 * doubt - 0.08 * glad + 0.14 * gloom;
 
   setCatRestPose(rig, 1 + Math.sin(t * 1.95) * 0.009 + 0.019 * stretch);
   rig.torsoGroup.rotation.x = 0;
   // 伸懒腰时胸口挺起、脖子往上伸
   // 害怕时弓背缩脖子；发抖只抖胸口，前爪反向补偿，脚下立稳
   const shake = panic * (0.009 * Math.sin(t * 47) + 0.005 * Math.sin(t * 71 + 1.3));
-  rig.chest.rotation.x = -0.1 * stretch + 0.08 * fear;
+  rig.chest.rotation.x = -0.1 * stretch + 0.08 * fear + (thinking ? 0.04 + 0.025 * thinkNodWave : 0);
   rig.chest.rotation.z = shake;
-  rig.neck.rotation.x = -0.12 * stretch + 0.07 * fear;
+  rig.neck.rotation.x = -0.12 * stretch + 0.07 * fear + (thinking ? 0.035 + 0.03 * thinkNodWave : 0);
   rig.leftArm.rotation.z -= shake;
   rig.rightArm.rotation.z -= shake;
-  // 犹豫时头慢慢左右歪
-  rig.headGroup.rotation.z = (tabby ? -0.075 : 0) + Math.sin(t * 0.92) * 0.024
-    + 0.21 * listen - 0.15 * stretch + 0.19 * pet + (extra?.roll ?? 0) + 0.18 * doubt * Math.sin(t * 0.8);
-  rig.headGroup.rotation.y += (yaw - rig.headGroup.rotation.y) * 0.11;
-  rig.headGroup.rotation.x = pitch + 0.014 * Math.sin(t * 1.95 + 0.8);
+  // 思考与犹豫时头部保持端正，只做上下点头，不再左右歪头或摇头
+  rig.headGroup.rotation.z = thinking
+    ? (tabby ? -0.075 : 0)
+    : (tabby ? -0.075 : 0) + Math.sin(t * 0.92) * 0.024
+      + 0.21 * listen - 0.15 * stretch + 0.19 * pet + (extra?.roll ?? 0);
+  rig.headGroup.rotation.y += (yaw - rig.headGroup.rotation.y) * (thinking ? 0.22 : 0.11);
+  rig.headGroup.rotation.x = pitch + (thinking ? 0 : 0.014 * Math.sin(t * 1.95 + 0.8));
 
   const period = 3.7 + (phaseOffset % 1.3);
   const blinkTime = t % period;

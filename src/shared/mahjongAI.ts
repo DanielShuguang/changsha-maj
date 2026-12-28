@@ -888,18 +888,18 @@ export function shouldAIDrawSea(obs: AIObservation): boolean {
   return !hasLockedOpp && obs.kamoMode;
 }
 
-/** 按决策复杂度与残局阶段动态估算思考时间（毫秒），约 1.8~2.2s 从容茶馆出牌节奏，给玩家留出读牌河与思考空间。 */
+/** 按决策复杂度与残局阶段动态估算思考时间（毫秒），约 1.4~1.6s 明快茶馆出牌节奏，兼顾流畅度与读牌空间。 */
 export function computeAIThinkDelayMs(
   complexity: number,
   wallRemaining: number,
   isWatchAIOnly = false,
   isReact = false,
 ): number {
-  const base = isReact ? 1080 : 1600;
-  const step = isReact ? 75 : 110;
-  const latest = wallRemaining <= 16 ? (isReact ? 160 : 240) : 0;
-  const watchBonus = isWatchAIOnly ? (isReact ? 150 : 200) : 0;
-  return Math.min(isReact ? 1800 : 2600, base + Math.max(1, complexity) * step + latest + watchBonus);
+  const base = isReact ? 920 : 1270;
+  const step = isReact ? 60 : 65;
+  const latest = wallRemaining <= 16 ? (isReact ? 140 : 180) : 0;
+  const watchBonus = isWatchAIOnly ? (isReact ? 120 : 160) : 0;
+  return Math.min(isReact ? 1500 : 2100, base + Math.max(1, complexity) * step + latest + watchBonus);
 }
 
 /** 兼容旧签名的 AI 弃牌入口：委托给精确向听 + 进张 + 牌型决策器。 */

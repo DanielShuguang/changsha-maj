@@ -1,4 +1,7 @@
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { parentPort } from 'node:worker_threads';
+import { buildSuitTable, TABLE_BYTES } from '../lookup/suitTable.ts';
 import { createPureOnnxRuntime, PureOnnxTensor } from './pureOnnx.ts';
 
 if (!parentPort) {
@@ -26,10 +29,29 @@ interface ReleaseMsg {
   id: number;
 }
 
-type WorkerRequest = InitMsg | RunMsg | ReleaseMsg;
+interface LoadSuitTableMsg {
+  type: 'loadSuitTable';
+  id: number;
+  tablePath: string;
+}
+
+type WorkerRequest = InitMsg | RunMsg | ReleaseMsg | LoadSuitTableMsg;
 
 port.on('message', async (msg: WorkerRequest) => {
   try {
+    if (msg.type === 'loadSuitTable') {
+      const full = resolve(msg.tablePath);
+      let buffer: SharedArrayBuffer;
+      if (existsSync(full) && statSync(full).size === TABLE_BYTES) {
+        buffer = new SharedArrayBuffer(TABLE_BYTES);
+        new Uint8Array(buffer).set(readFileSync(full));
+      } else {
+        const built = buildSuitTable();
+        buffer = built.costs.buffer as SharedArrayBuffer;
+      }
+      port.postMessage({ type: 'suitTableResult', id: msg.id, buffer });
+      return;
+    }
     if (msg.type === 'init') {
       if (session) {
         await session.release();

@@ -85,7 +85,7 @@ function compare(f: Fixture) {
     const { id, ...discard } = room.lastDiscard;
     assert.deepEqual(state.lastDiscard, discard);
   } else assert.equal(state.lastDiscard, null);
-  for (const key of ['turnPhase', 'currentTurnSeat', 'wall', 'wallSlots', 'dice', 'seaTile', 'seaQueue',
+  for (const key of ['turnPhase', 'currentTurnSeat', 'wall', 'wallSlots', 'dice', 'seaTile', 'seaDrawerSeat', 'seaQueue',
     'pendingBuGang', 'pendingReactions', 'qishouQueue', 'qishouRecords', 'discardHistory'] as const) {
     assert.deepEqual(state[key], room[key], key);
   }
@@ -303,8 +303,25 @@ for (const source of ['haidi_self', 'haidi_pao', 'draw']) {
       assert.equal(f.engine.getResult()?.wins[0].birds[0].times, 2);
     }
     assert.equal(f.engine.getResult()?.winSource, source);
+    if (source === 'haidi_self') assert.equal(f.engine.getResult()?.nextDealerSeat, 2);
+    if (source === 'haidi_pao') assert.equal(f.engine.getResult()?.nextDealerSeat, 3);
+    if (source === 'draw') assert.equal(f.engine.getResult()?.nextDealerSeat, 1);
   });
 }
+
+test('摸海底未胡流局时，房间与核心引擎一致由摸海底者接任下局庄家', t => {
+  const f = fixture(t);
+  setup(f, [loose, loose, ready, loose], 25, [6], 7);
+  play(f, { seat: 0, type: 'discard', tile: 25 });
+  while (f.room.turnPhase === 'react') play(f, { seat: f.engine.getLegalActions()[0].seat, type: 'pass' });
+  assert.equal(f.room.currentTurnSeat, 2);
+  play(f, { seat: 2, type: 'haidi' });
+  // 房间端未胡自动打出与核心引擎 discard 同步
+  play(f, { seat: 2, type: 'discard', tile: 6 });
+  assert.equal(f.engine.getResult()?.winSource, 'draw');
+  assert.equal(f.engine.getResult()?.nextDealerSeat, 2);
+  assert.equal(f.room.dealerSeat, 2);
+});
 
 test('自摸未决定时拒绝直接加杠，过胡后恢复加杠资格', t => {
   const f = fixture(t);

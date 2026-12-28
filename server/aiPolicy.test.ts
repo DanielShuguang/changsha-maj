@@ -70,6 +70,7 @@ test('RoomManager.buildPlayerView 与 RuleAdapter.getPublicState V1/V2/V3/V4 编
     room.discardHistory = oracle.discardHistory.map((e) => ({ ...e }));
     room.seaQueue = [...oracle.seaQueue];
     room.seaTile = oracle.seaTile;
+    room.seaDrawerSeat = oracle.seaDrawerSeat;
     room.lastDiscard = oracle.lastDiscard ? { ...oracle.lastDiscard, id: 1 } : null;
     room.pendingReactions = new Map(
       Array.from(oracle.pendingReactions.entries(), ([k, v]) => [

@@ -234,6 +234,7 @@ export class MahjongSceneController {
   private flyingTiles: FlyingTileAnim[] = [];
 
   private titleOverview = false;
+  private titleHeroCat: CatConfig | null = null;
   private backgroundCovered = false;
   private backgroundPaused = false;
   private mode: 'title' | 'game' = 'title';
@@ -575,17 +576,30 @@ export class MahjongSceneController {
     }
   }
 
-  /** 大厅展示四位招牌猫咪：缅因、狸花加白、暹罗金丝镜、黑礼服米白装 */
+  /** 大厅展示四位猫咪：已登录时 0 号位展示玩家猫咪，其余三座预热对局 AI 招牌猫，实现点开局 4/4 零重建秒切。 */
   private setupTitleDisplayCats(): void {
-    const demoBreeds: CatConfig[] = [
-      createDefaultCatConfig('maine_coon', '缅因大掌柜'),
-      createDefaultCatConfig('ragdoll', '花花掌柜'),
-      createDefaultCatConfig('siamese', '暹罗墨墨'),
-      createDefaultCatConfig('american_shorthair', '黑猫警长'),
+    const hero = this.titleHeroCat ?? createDefaultCatConfig('maine_coon', '缅因大掌柜');
+    const featuredAiOrder: Array<{ id: CatConfig['breed']; name: string }> = [
+      { id: 'ragdoll', name: '花花掌柜' },
+      { id: 'siamese', name: '暹罗墨墨' },
+      { id: 'american_shorthair', name: '黑猫警长' },
+      { id: 'orange', name: '橘座阿胖' },
     ];
-    this.syncSeatRigs(demoBreeds);
+    const aiCats = featuredAiOrder
+      .filter((item) => item.id !== hero.breed)
+      .slice(0, 3)
+      .map((item) => createDefaultCatConfig(item.id, item.name));
+    this.syncSeatRigs([hero, ...aiCats]);
     for (let i = 0; i < 4; i++) {
       this.seatRigs[i]?.setPaperStrips(0);
+    }
+  }
+
+  /** 登录或换装后在大厅态静默预热玩家猫咪与配套 AI 阵容，点击开局时直接复用模型免卡顿。 */
+  setTitleHeroCat(config: CatConfig | null): void {
+    this.titleHeroCat = config;
+    if (this.mode === 'title') {
+      this.setupTitleDisplayCats();
     }
   }
 
@@ -1413,14 +1427,16 @@ export class MahjongSceneController {
     this.flyingTiles = kept;
   }
 
-  private clearBoardTiles(preserveFlight?: FlyingTileAnim | null): void {
+  private clearBoardTiles(preserveFlight?: FlyingTileAnim | null, skipShadowSync = false): void {
     this.clearFlyingTiles(preserveFlight);
     while (this.tilesRoot.children.length > 0) {
       this.tilesRoot.remove(this.tilesRoot.children[0]);
     }
     this.wallBodyInst.count = this.wallBackInst.count = this.wallInstanceCount;
     this.wallBodyInst.visible = this.wallBackInst.visible = this.wallInstanceCount > 0;
-    this.tileShadows.setTiles(this.tilesRoot);
+    if (!skipShadowSync) {
+      this.tileShadows.setTiles(this.tilesRoot);
+    }
     this.clearSameTileHighlights();
     this.clearHover();
     this.hoverTargets = [];
@@ -1447,15 +1463,16 @@ export class MahjongSceneController {
 
   private rebuildBoardTiles(preserveFlight?: FlyingTileAnim | null): void {
     this.lastProjStateKey = '';
-    this.clearBoardTiles(preserveFlight);
     const state = this.roomState;
     if (!state || state.phase === 'lobby') {
+      this.clearBoardTiles(preserveFlight);
       this.drawnSlotBar.visible = false;
       this.selectedTileBar.visible = false;
       this.lastDiscardRing.visible = false;
       this.lastDiscardArrow.visible = false;
       return;
     }
+    this.clearBoardTiles(preserveFlight, true);
 
     const yBase = this.teahouse.tableTopY;
     const baseSeat = state.viewerSeat;
@@ -2676,16 +2693,28 @@ export class MahjongSceneController {
       // 对峙中的猫一直处于戒备状态：不舔爪、不伸懒腰，待机小动作全部停掉
       const activeMood = this.choreographer.isSeatInStandoff(i) ? 'alert'
         : this.seatMoods[i].until > nowMs ? this.seatMoods[i].mood : 'neutral';
+      const isThinkingTurn =
+        (i !== 0 || this.roomState?.viewerRole === 'spectator') &&
+        this.roomState?.phase === 'playing' &&
+        (this.roomState.turnPhase === 'discard' ||
+          this.roomState.turnPhase === 'haidi' ||
+          this.roomState.turnPhase === 'qishou') &&
+        (this.roomState.viewerSeat + i) % 4 === this.roomState.currentTurnSeat &&
+        this.diceRitualTimers[i] <= 0 &&
+        this.drawAnimTimers[i] <= 0 &&
+        this.discardAnimTimers[i] <= 0 &&
+        this.meldAnimTimers[i] <= 0;
       updateCatIdleAnimation(
         rig,
         this.elapsed,
         i * 1.47,
         true,
-        this.computeGazeYaw(i, nowMs),
+        isThinkingTurn ? 0 : this.computeGazeYaw(i, nowMs),
         activeMood,
         Infinity,
         this.diceRitualTimers[i] > 0 ? 'dice' : this.drawAnimTimers[i] > 0 ? 'draw'
-          : this.discardAnimTimers[i] > 0 ? 'discard' : this.meldAnimTimers[i] > 0 ? 'meld' : 'idle',
+          : this.discardAnimTimers[i] > 0 ? 'discard' : this.meldAnimTimers[i] > 0 ? 'meld'
+            : isThinkingTurn ? 'think' : 'idle',
         this.emotionNow[i],
       );
     }
@@ -2805,21 +2834,20 @@ export class MahjongSceneController {
           rig.rightArm.rotation.z = -0.06 + 0.28 * p;
         }
       } else if (
-        i !== 0 &&
+        (i !== 0 || this.roomState?.viewerRole === 'spectator') &&
         rig &&
         rig.root.visible &&
         !this.choreographer.isSeatBusy(i) &&
         this.roomState?.phase === 'playing' &&
-        this.roomState.turnPhase === 'discard'
+        (this.roomState.turnPhase === 'discard' ||
+          this.roomState.turnPhase === 'haidi' ||
+          this.roomState.turnPhase === 'qishou')
       ) {
         const serverSeat = (this.roomState.viewerSeat + i) % 4;
         if (serverSeat === this.roomState.currentTurnSeat) {
-          // 对手轮次约 1 秒思考期：低头扫牌 + 右爪轻点犹豫的拟人细节
-          const scan = Math.sin(this.elapsed * 3.1 + i * 1.7);
+          // 对手轮次思考期：头部由 'think' 动作执行上下点头（不摇头），此处叠加前倾与右爪轻点细节
           const tap = Math.sin(this.elapsed * 5.2 + i);
-          rig.headGroup.rotation.y += scan * 0.16;
-          rig.headGroup.rotation.x += 0.13 + Math.sin(this.elapsed * 2.2) * 0.03;
-          rig.torsoGroup.rotation.x += 0.08;
+          rig.torsoGroup.rotation.x += 0.06;
           rig.rightArm.rotation.x = -0.58 + tap * 0.1;
           rig.rightArm.rotation.z = -0.14 + Math.sin(this.elapsed * 2.5 + i) * 0.1;
         }

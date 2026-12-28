@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createPureOnnxRuntime, PureOnnxTensor } from './pureOnnx.ts';
-import { createWorkerPureOnnxRuntime } from './nodePolicy.ts';
+import { createWorkerPureOnnxRuntime, loadOrBuildSuitTableAsync } from './nodePolicy.ts';
 
 function varint(v: number): number[] {
   const out: number[] = [];
@@ -152,5 +152,24 @@ test('pureOnnx + Worker 零拷贝传输不会拆空 Constant / Initializer 别�
     assert.deepEqual(Array.from(asF32(r2.out_c.data)), [1, 2, 3, 4]);
   } finally {
     await sess.release();
+  }
+});
+
+test('loadOrBuildSuitTableAsync 在独立 Worker 构建查表时不阻塞主线程事件循环', async () => {
+  let maxGapMs = 0;
+  let last = performance.now();
+  const timer = setInterval(() => {
+    const now = performance.now();
+    maxGapMs = Math.max(maxGapMs, now - last);
+    last = now;
+  }, 40);
+  try {
+    const table = await loadOrBuildSuitTableAsync('build/nonexistent-suit-table-test.bin', true);
+    assert.ok(table.costs.buffer instanceof SharedArrayBuffer);
+    assert.equal(table.costs[0], 0);
+    // 若在主线程同步构建会卡死 2000ms+，在 Worker 构建时主线程心跳间隔远小于 600ms
+    assert.ok(maxGapMs < 600, `主线程事件循环最大停顿 ${Math.round(maxGapMs)}ms 过高`);
+  } finally {
+    clearInterval(timer);
   }
 });
