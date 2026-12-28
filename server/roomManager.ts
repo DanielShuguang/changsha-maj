@@ -234,6 +234,8 @@ interface InternalRoom {
 
 const DISCARD_TIMEOUT_SEC = 15;
 const REACT_TIMEOUT_SEC = 10;
+const SOLO_AI_DISCARD_TIMEOUT_SEC = 25;
+const SOLO_AI_REACT_TIMEOUT_SEC = 15;
 // 给飞牌、伸爪及语音播报留出同步缓冲时间，避免动作过快抢跑。
 const ACTION_ANIMATION_MS = 480;
 /** 狗叫整段表演时长（客户端脚本同长） */
@@ -1135,8 +1137,9 @@ export class RoomManager {
     room.turnPhase = 'qishou';
     room.currentTurnSeat = next.seat;
     room.turnStartedAt = Date.now();
-    room.turnDurationSec = REACT_TIMEOUT_SEC;
-    room.turnDeadline = room.turnStartedAt + REACT_TIMEOUT_SEC * 1000 + ACTION_ANIMATION_MS;
+    const reactSec = this.getReactTimeoutSec(room);
+    room.turnDurationSec = reactSec;
+    room.turnDeadline = room.turnStartedAt + reactSec * 1000 + ACTION_ANIMATION_MS;
     const id = ++room.turnId;
 
     this.broadcastState(room);
@@ -1146,12 +1149,12 @@ export class RoomManager {
         room.aiTimer = null;
         if (room.turnId !== id || room.phase !== 'playing' || room.turnPhase !== 'qishou') return;
         void this.decideAIQishou(room, id, seat.seatIndex);
-      }, 820);
+      }, 1150);
     } else {
       room.turnTimer = setTimeout(() => {
         if (room.turnId !== id || room.phase !== 'playing' || room.turnPhase !== 'qishou') return;
         this.answerQishou(room, false);
-      }, REACT_TIMEOUT_SEC * 1000 + ACTION_ANIMATION_MS + 50);
+      }, reactSec * 1000 + ACTION_ANIMATION_MS + 50);
     }
   }
 
@@ -1458,13 +1461,32 @@ export class RoomManager {
     return selfActions(room, seat);
   }
 
+  /** 单人对抗 AI 对局放宽真人思考时限，多人同桌保持紧凑节奏。 */
+  private isSoloVsAIRoom(room: InternalRoom): boolean {
+    let humans = 0;
+    let ais = 0;
+    for (const s of room.seats) {
+      if (s.isAI) ais++;
+      else humans++;
+    }
+    return humans === 1 && ais > 0;
+  }
+
+  private getDiscardTimeoutSec(room: InternalRoom): number {
+    return this.isSoloVsAIRoom(room) ? SOLO_AI_DISCARD_TIMEOUT_SEC : DISCARD_TIMEOUT_SEC;
+  }
+
+  private getReactTimeoutSec(room: InternalRoom): number {
+    return this.isSoloVsAIRoom(room) ? SOLO_AI_REACT_TIMEOUT_SEC : REACT_TIMEOUT_SEC;
+  }
+
   /** 兜底定时器绑定具体摸打阶段，同一座位连续行动也不会继承旧回调。 */
   private armDiscardSafetyTimer(room: InternalRoom, seatIdx: number): void {
     if (room.turnTimer) clearTimeout(room.turnTimer);
     const active = room.seats[seatIdx];
     const id = room.turnId;
     const isAi = active.isAI || (active.isManaged && !this.computeSelfActions(room, seatIdx)?.canHu);
-    const timeoutMs = isAi ? 5500 : Math.max(1, room.turnDeadline - Date.now() + 50);
+    const timeoutMs = isAi ? 7500 : Math.max(1, room.turnDeadline - Date.now() + 50);
     room.turnTimer = setTimeout(() => {
       if (room.turnId !== id || room.phase !== 'playing' || room.turnPhase !== 'discard' || room.currentTurnSeat !== seatIdx) {
         return;
@@ -1486,8 +1508,9 @@ export class RoomManager {
     room.pendingReactions.clear();
     room.submittedReactions.clear();
     room.turnStartedAt = Date.now();
-    room.turnDurationSec = DISCARD_TIMEOUT_SEC;
-    room.turnDeadline = room.turnStartedAt + DISCARD_TIMEOUT_SEC * 1000 + ACTION_ANIMATION_MS;
+    const discardSec = this.getDiscardTimeoutSec(room);
+    room.turnDurationSec = discardSec;
+    room.turnDeadline = room.turnStartedAt + discardSec * 1000 + ACTION_ANIMATION_MS;
 
     this.broadcastState(room);
     void this.refreshSeatEmotions(room);
@@ -1502,18 +1525,18 @@ export class RoomManager {
       Boolean(this.computeSelfActions(room, active.seatIndex)?.canHu);
 
     if ((active.isAI || active.isManaged) && !waitingHumanHu) {
-      let delayMs = room.isWatchAIOnly ? 1080 : 980;
+      let delayMs = room.isWatchAIOnly ? 1850 : 1700;
       const isForced =
         active.gangRevealTiles.length > 0 ||
         ((active.isKaiShaiLocked || room.seaTile !== undefined) && active.drawnTile !== null);
       if (isForced) {
-        delayMs = 820;
+        delayMs = 1280;
       } else {
         const selfOpts = this.computeSelfActions(room, active.seatIndex);
         if (active.isAI && selfOpts?.canHu) {
-          delayMs = 700;
+          delayMs = 1050;
         } else if (active.isAI && this.shouldUseNeuralPolicyForRoom(room)) {
-          // 拟人化思考波动（约 1.0s ~ 1.3s），避免机械等距节奏
+          // 拟人化从容思考波动（约 1.8s ~ 2.2s），给玩家留足读牌河与规划时间
           const variedComplexity = 2 + ((room.turnId + active.seatIndex) % 4);
           delayMs = computeAIThinkDelayMs(variedComplexity, room.wall.length, room.isWatchAIOnly, false);
         } else {
@@ -1789,11 +1812,13 @@ export class RoomManager {
     room.passedSelfHu = true;
     room.turnId++;
     room.turnStartedAt = Date.now();
-    room.turnDeadline = room.turnStartedAt + DISCARD_TIMEOUT_SEC * 1000;
+    const discardSec = this.getDiscardTimeoutSec(room);
+    room.turnDurationSec = discardSec;
+    room.turnDeadline = room.turnStartedAt + discardSec * 1000;
     this.armDiscardSafetyTimer(room, seat.seatIndex);
     this.broadcastState(room);
     if (seat.isAI || seat.isManaged) {
-      this.scheduleAIMove(room, 820);
+      this.scheduleAIMove(room, 1200);
     }
   }
 
@@ -2023,8 +2048,9 @@ export class RoomManager {
     room.turnPhase = 'react';
     room.turnId++;
     room.turnStartedAt = Date.now();
-    room.turnDurationSec = REACT_TIMEOUT_SEC;
-    room.turnDeadline = room.turnStartedAt + REACT_TIMEOUT_SEC * 1000 + ACTION_ANIMATION_MS;
+    const reactSec = this.getReactTimeoutSec(room);
+    room.turnDurationSec = reactSec;
+    room.turnDeadline = room.turnStartedAt + reactSec * 1000 + ACTION_ANIMATION_MS;
 
     // 托管真人保有胡牌机会时不得替其自动点过，预留完整响应窗口等待重连
     const hasHumanReactor = Array.from(room.pendingReactions.keys()).some((idx) => {
@@ -2036,7 +2062,7 @@ export class RoomManager {
     void this.refreshSeatEmotions(room);
 
     const turnId = room.turnId;
-    // 统一超时按过（为飞牌动画预留 400ms 缓冲）。
+    // 统一超时按过（为飞牌动画预留 480ms 缓冲）。
     room.turnTimer = setTimeout(() => {
       if (room.turnId !== turnId || room.phase !== 'playing' || room.turnPhase !== 'react') return;
       for (const seatIdx of room.pendingReactions.keys()) {
@@ -2045,7 +2071,7 @@ export class RoomManager {
         }
       }
       this.resolveReactions(room);
-    }, (hasHumanReactor ? REACT_TIMEOUT_SEC * 1000 + ACTION_ANIMATION_MS : 3000) + 50);
+    }, (hasHumanReactor ? reactSec * 1000 + ACTION_ANIMATION_MS : 4500) + 50);
 
     let maxReactComplexity = 2;
     const onnxSeats: number[] = [];
@@ -2194,8 +2220,8 @@ export class RoomManager {
             true,
           )
         : room.isWatchAIOnly
-          ? 240
-          : 120;
+          ? 520
+          : 420;
       const reactDelay = Math.max(0, targetDelay - elapsedMs);
       if (reactDelay === 0) {
         this.resolveReactions(room);
@@ -2340,7 +2366,7 @@ export class RoomManager {
 
         room.currentTurnSeat = actor.seatIndex;
         this.setAnim(room, 'peng', actor.seatIndex, fromSeat, tile, '碰');
-        this.beginDiscardPhase(room, 180);
+        this.beginDiscardPhase(room, 380);
         return;
       }
     }
@@ -2369,7 +2395,7 @@ export class RoomManager {
 
         room.currentTurnSeat = actor.seatIndex;
         this.setAnim(room, 'chi', actor.seatIndex, fromSeat, tile, '吃');
-        this.beginDiscardPhase(room, 180);
+        this.beginDiscardPhase(room, 380);
         return;
       }
     }
@@ -2525,8 +2551,9 @@ export class RoomManager {
     room.turnPhase = 'haidi';
     room.currentTurnSeat = room.seaQueue[0];
     room.turnStartedAt = Date.now();
-    room.turnDurationSec = REACT_TIMEOUT_SEC;
-    room.turnDeadline = room.turnStartedAt + REACT_TIMEOUT_SEC * 1000 + ACTION_ANIMATION_MS;
+    const reactSec = this.getReactTimeoutSec(room);
+    room.turnDurationSec = reactSec;
+    room.turnDeadline = room.turnStartedAt + reactSec * 1000 + ACTION_ANIMATION_MS;
     const id = ++room.turnId;
     const seat = room.seats[room.currentTurnSeat];
     room.turnTimer = setTimeout(() => {
@@ -2536,7 +2563,7 @@ export class RoomManager {
       } else {
         this.answerSea(room, false);
       }
-    }, seat.isAI ? 580 : REACT_TIMEOUT_SEC * 1000 + ACTION_ANIMATION_MS);
+    }, seat.isAI ? 980 : reactSec * 1000 + ACTION_ANIMATION_MS);
     this.broadcastState(room);
   }
 
