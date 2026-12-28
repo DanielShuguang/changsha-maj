@@ -1,4 +1,5 @@
 import type { CameraPreset, TileBackStyle } from './types';
+import { DEFAULT_CAMERA_25D_HEIGHT, clampCamera25dHeight } from './camera25d';
 
 export type GraphicsQuality = 'low' | 'medium' | 'high';
 export type HandScalePreset = 'compact' | 'standard' | 'large';
@@ -18,6 +19,7 @@ export interface GameSettings {
   quality: GraphicsQuality;
   animationsEnabled: boolean;
   cameraPreset: CameraPreset;
+  camera25dHeight: number; // 0..1（0=低角度贴桌近景，0.5=默认清晰近景，1=高空全景）
   tileBackStyle: TileBackStyle;
   showPerfOverlay: boolean;
 }
@@ -54,6 +56,7 @@ export const DEFAULT_GAME_SETTINGS: GameSettings = {
   quality: 'medium',
   animationsEnabled: true,
   cameraPreset: 'table25d',
+  camera25dHeight: DEFAULT_CAMERA_25D_HEIGHT,
   tileBackStyle: 'jade',
   showPerfOverlay: false,
 };
@@ -134,6 +137,10 @@ export function loadGameSettings(): GameSettings {
           ? parsed.animationsEnabled
           : DEFAULT_GAME_SETTINGS.animationsEnabled,
       cameraPreset: migratedCamera,
+      camera25dHeight: clampCamera25dHeight(
+        parsed.camera25dHeight,
+        DEFAULT_CAMERA_25D_HEIGHT,
+      ),
       tileBackStyle: VALID_BACK.has(parsed.tileBackStyle as TileBackStyle)
         ? (parsed.tileBackStyle as TileBackStyle)
         : DEFAULT_GAME_SETTINGS.tileBackStyle,

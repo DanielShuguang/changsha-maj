@@ -10,6 +10,7 @@ import {
 import { api, createGameWebSocket, getAuthToken, setAuthToken } from './services/api';
 import {
   MahjongSceneController,
+  type ProjectedCenterDialAnchor,
   type ProjectedHandTileAnchor,
   type ProjectedLabel,
 } from './engine/mahjongSceneController';
@@ -158,7 +159,7 @@ export default function App() {
   const [gangAction, setGangAction] = useState<LastActionAnim | null>(null);
   useEffect(() => {
     if (!gangAction) return;
-    const timer = window.setTimeout(() => setGangAction(null), gangAction.dice ? 4200 : 2800);
+    const timer = window.setTimeout(() => setGangAction(null), gangAction.dice ? 2400 : 1350);
     return () => window.clearTimeout(timer);
   }, [gangAction]);
   useEffect(() => {
@@ -167,6 +168,7 @@ export default function App() {
   const [labels, setLabels] = useState<ProjectedLabel[]>([]);
   const [handActionBottomPx, setHandActionBottomPx] = useState<number | null>(null);
   const [handTileAnchors, setHandTileAnchors] = useState<ProjectedHandTileAnchor[]>([]);
+  const [centerDialAnchor, setCenterDialAnchor] = useState<ProjectedCenterDialAnchor | null>(null);
   const [selectedHandKey, setSelectedHandKey] = useState<string | null>(null);
   const [hoveredHandKey, setHoveredHandKey] = useState<string | null>(null);
   const [focusMode, setFocusMode] = useState(false);
@@ -320,6 +322,7 @@ export default function App() {
     const ctrl = sceneRef.current;
     if (ctrl) {
       ctrl.setCameraPreset(settings.cameraPreset);
+      ctrl.setCamera25dHeight(settings.camera25dHeight);
       ctrl.setTileBackStyle(settings.tileBackStyle);
       ctrl.setHandScale(settings.handScale);
       ctrl.setQuality(settings.quality);
@@ -380,12 +383,19 @@ export default function App() {
       onHandTilesProjected: (anchors) => {
         setHandTileAnchors(anchors);
       },
+      onCenterDialProjected: (anchor) => {
+        setCenterDialAnchor(anchor);
+      },
       onHoverHandTile: (handKey) => {
         setHoveredHandKey(handKey);
+      },
+      onCamera25dHeightChange: (height) => {
+        updateSettings({ camera25dHeight: height });
       },
     });
     // 挂载后立刻同步一次初始本地设置
     ctrl.setCameraPreset(settings.cameraPreset);
+    ctrl.setCamera25dHeight(settings.camera25dHeight);
     ctrl.setTileBackStyle(settings.tileBackStyle);
     ctrl.setHandScale(settings.handScale);
     ctrl.setQuality(settings.quality);
@@ -1669,10 +1679,12 @@ export default function App() {
           labels={labels}
           handActionBottomPx={handActionBottomPx}
           handTileAnchors={handTileAnchors}
+          centerDialAnchor={centerDialAnchor}
           selectedHandKey={selectedHandKey}
           hoveredHandKey={hoveredHandKey}
           onTingMarkersChange={handleTingMarkersChange}
           cameraPreset={settings.cameraPreset}
+          camera25dHeight={settings.camera25dHeight}
           tileBackStyle={settings.tileBackStyle}
           focusMode={focusMode}
           muted={settings.muted}
@@ -1684,6 +1696,7 @@ export default function App() {
           incomingFight={incomingFight}
           fightTarget={fightTarget}
           onSetCameraPreset={(p) => updateSettings({ cameraPreset: p })}
+          onSetCamera25dHeight={(h) => updateSettings({ camera25dHeight: h })}
           onToggleTrainingMode={() => updateSettings({ trainingMode: !settings.trainingMode })}
           onToggleFocusMode={() => setFocusMode((v) => !v)}
           onToggleMute={() => updateSettings({ muted: !settings.muted })}

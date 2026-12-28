@@ -621,8 +621,8 @@ export interface FightEvent {
   resolvedAt?: number;
   /** 丢纸团：被砸的猫误以为是这个座位（服务器座位号）的猫干的，两只猫随后对峙 */
   blameSeat?: number;
-  /** 狗叫：自动触发的原因（输牌 / 大胡听牌），点击触发时为空 */
-  dogReason?: 'lose' | 'big_hand';
+  /** 狗叫：胡牌结算输分自动触发的原因 */
+  dogReason?: 'lose';
 }
 
 export interface TauntEvent {

@@ -6,7 +6,12 @@ import type {
   VoiceDialect,
 } from '../shared/gameSettings';
 import type { CameraPreset, TileBackStyle } from '../shared/types';
-import { Sliders, Volume2, VolumeX, Eye, Sparkles, Camera, X } from './icons';
+import {
+  CAMERA_25D_PRESET_STOPS,
+  clampCamera25dHeight,
+  formatCamera25dHeightLabel,
+} from '../shared/camera25d';
+import { ArrowUpDown, Sliders, Volume2, VolumeX, Eye, Sparkles, Camera, X } from './icons';
 
 interface SettingsModalProps {
   settings: GameSettings;
@@ -192,7 +197,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               />
               <ToggleRow
                 label="AI 训练模式（出牌教练）"
-                desc="轮到你行动时，在手牌上方显示 AI 推荐动作、偏好程度和局势预期净分"
+                desc="仅单人练习局生效，好友开黑自动禁用；轮到行动时显示 AI 推荐动作与净分"
                 checked={settings.trainingMode}
                 onToggle={() => onChange({ trainingMode: !settings.trainingMode })}
               />
@@ -295,6 +300,64 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       {c.label}
                     </button>
                   ))}
+                </div>
+              </div>
+
+              <div className="space-y-1.5 border-t border-[#362316] pt-2.5 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1 text-[#d5c1a3]">
+                    <ArrowUpDown className="h-3.5 w-3.5 text-[#c9a45c]" />
+                    2.5D 镜头高度
+                  </span>
+                  <span className="font-num text-[11px] text-[#e6c982]">
+                    {formatCamera25dHeightLabel(settings.camera25dHeight)} · {Math.round(settings.camera25dHeight * 100)}%
+                  </span>
+                </div>
+                <div className="flex items-center gap-2.5">
+                  <span className="text-[10px] text-[#9b856b]">近桌</span>
+                  <input
+                    type="range"
+                    aria-label="2.5D 镜头高度"
+                    min={0}
+                    max={1}
+                    step={0.02}
+                    value={settings.camera25dHeight}
+                    onChange={(e) =>
+                      onChange({
+                        cameraPreset: 'table25d',
+                        camera25dHeight: clampCamera25dHeight(Number(e.target.value)),
+                      })
+                    }
+                    className="flex-1 accent-[#d6ad58]"
+                  />
+                  <span className="text-[10px] text-[#9b856b]">高空</span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[10px] text-[#8d765c]">牌局中也可直接用鼠标滚轮或顶栏滑条微调</span>
+                  <div className="flex gap-1">
+                    {CAMERA_25D_PRESET_STOPS.map((stop) => {
+                      const active = Math.abs(settings.camera25dHeight - stop.height) <= 0.08;
+                      return (
+                        <button
+                          key={stop.id}
+                          type="button"
+                          onClick={() =>
+                            onChange({
+                              cameraPreset: 'table25d',
+                              camera25dHeight: stop.height,
+                            })
+                          }
+                          className={`rounded-md px-2 py-0.5 text-[11px] font-semibold transition-colors ${
+                            active
+                              ? 'bg-[#c99b44] text-[#1a1008]'
+                              : 'bg-[#26180f] text-[#bca587] hover:bg-[#382316]'
+                          }`}
+                        >
+                          {stop.label}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
               </div>
             </div>

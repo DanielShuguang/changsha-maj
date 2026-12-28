@@ -18,6 +18,12 @@ import {
   mapClientPointToStage,
 } from '../shared/mobileViewport';
 import { triggerHaptic } from '../shared/playAssist';
+import {
+  DEFAULT_CAMERA_25D_HEIGHT,
+  adjustCamera25dHeightByWheel,
+  clampCamera25dHeight,
+  computeTable25dCameraPose,
+} from '../shared/camera25d';
 import type { GraphicsQuality, HandScalePreset } from '../shared/gameSettings';
 import type {
   CameraPreset,
@@ -51,6 +57,13 @@ export interface ProjectedHandTileAnchor {
   qishouRevealed?: boolean;
 }
 
+export interface ProjectedCenterDialAnchor {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
 export interface SceneCallbacks {
   onSelectHandTile: (tileIndex: number, tileCode: TileCode, isDrawnSlot: boolean) => void;
   onCancelSelection?: () => void;
@@ -62,7 +75,9 @@ export interface SceneCallbacks {
   onLabelsProjected: (labels: ProjectedLabel[]) => void;
   onHandTopProjected?: (bottomPx: number | null) => void;
   onHandTilesProjected?: (anchors: ProjectedHandTileAnchor[]) => void;
+  onCenterDialProjected?: (anchor: ProjectedCenterDialAnchor | null) => void;
   onHoverHandTile?: (handKey: string | null) => void;
+  onCamera25dHeightChange?: (height: number) => void;
 }
 
 export interface SceneRenderStats {
@@ -118,10 +133,14 @@ const ROOM_HALF_LIMIT = 4.4;
 const TABLE_KEEP_OUT = 2.92;
 
 const HAND_SCALE_MAP: Record<HandScalePreset, number> = {
-  compact: 0.96,
-  standard: 1.05,
-  large: 1.13,
+  compact: 1.0,
+  standard: 1.1,
+  large: 1.18,
 };
+
+/** 牌河与副露进一步放大至 0.86（四方风车、牌墙与手牌严格零重叠，大幅提升对手牌河与副露辨识度） */
+const RIVER_TILE_SCALE = 0.86;
+const MELD_TILE_SCALE = 0.86;
 
 export class MahjongSceneController {
   private container: HTMLElement;
@@ -167,7 +186,7 @@ export class MahjongSceneController {
   private wallBodyInst: THREE.InstancedMesh;
   private wallBackInst: THREE.InstancedMesh;
   private staticFaceInst: THREE.InstancedMesh;
-  private staticFaceMat: THREE.MeshStandardNodeMaterial;
+  private staticFaceMat: THREE.MeshBasicNodeMaterial;
   private staticFaceUvAttr: THREE.InstancedBufferAttribute;
   private staticFaceHighlightAttr: THREE.InstancedBufferAttribute;
   private staticFaceCodes: TileCode[] = [];
@@ -224,6 +243,7 @@ export class MahjongSceneController {
   private backgroundCovered = false;
   private mode: 'title' | 'game' = 'title';
   private cameraPreset: CameraPreset = 'table25d';
+  private camera25dHeight = DEFAULT_CAMERA_25D_HEIGHT;
   private tileBackStyle: TileBackStyle = 'jade';
   private handScalePreset: HandScalePreset = 'standard';
   private qualityPreset: GraphicsQuality = 'medium';
@@ -257,6 +277,7 @@ export class MahjongSceneController {
   private isPortrait = false;
   private lastHandActionBottom: number | null = null;
   private lastHandAnchorsKey = '';
+  private lastCenterDialKey = '';
   private tingMarkerActive = false;
   private activePointers = new Set<number>();
   private pointerDownInfo: { id: number; x: number; y: number; at: number } | null = null;
@@ -348,16 +369,16 @@ export class MahjongSceneController {
 
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0x1a120c);
-    // 降低雾效浓度，保证 2.5D/3D 视角下对家牌河与远侧茶馆同样通透清晰
-    this.scene.fog = new THREE.FogExp2(0x68432c, 0.018);
+    // 轻雾烘托茶馆氛围，同时保持对家牌河与远端副露锐利通透
+    this.scene.fog = new THREE.FogExp2(0x68432c, 0.01);
 
     this.camera = new THREE.PerspectiveCamera(38, width / height, 0.1, 60);
     this.handleResize();
     this.camera.position.set(0, 4.0, 4.3);
     this.camera.lookAt(0, 1.0, 0);
 
-    // 初始化阶段先使用保守各向异性过滤，待 WebGPURenderer.init() 完成后更新为硬件真实上限
-    const initialAniso = 4;
+    // 初始即使用 8x 各向异性过滤，待 WebGPURenderer.init() 完成后更新为硬件真实上限（最高 16x）
+    const initialAniso = 8;
     this.teahouse = buildTeahouseScene(this.scene, initialAniso);
     this.tilePool = new TileResourcePool(initialAniso);
 
@@ -480,6 +501,7 @@ export class MahjongSceneController {
     this.renderer.domElement.addEventListener('pointerdown', this.handlePointerDown);
     this.renderer.domElement.addEventListener('pointerup', this.handlePointerUp);
     this.renderer.domElement.addEventListener('pointercancel', this.handlePointerCancel);
+    this.renderer.domElement.addEventListener('wheel', this.handleWheel, { passive: false });
     window.addEventListener('keydown', this.handleKeyDown);
     window.addEventListener('keyup', this.handleKeyUp);
     window.addEventListener('blur', this.handleBlur);
@@ -596,9 +618,9 @@ export class MahjongSceneController {
   private initWallSlotTransforms(viewerSeat = 0): void {
     this.wallSlots = [];
     const yBase = this.teahouse.tableTopY;
-    const wallScale = 0.6;
-    const wallColStep = 0.084;
-    const wallZ = 0.735;
+    const wallScale = 0.54;
+    const wallColStep = 0.078;
+    const wallZ = 0.778;
     const tier0Y = yBase + (this.tilePool.tileD * wallScale) / 2 + 0.002;
     const tierStepY = this.tilePool.tileD * wallScale + 0.004;
 
@@ -711,6 +733,10 @@ export class MahjongSceneController {
     this.cameraPreset = preset;
   }
 
+  setCamera25dHeight(height: number): void {
+    this.camera25dHeight = clampCamera25dHeight(height);
+  }
+
   setTileBackStyle(style: TileBackStyle): void {
     if (this.tileBackStyle === style) return;
     this.tileBackStyle = style;
@@ -738,8 +764,8 @@ export class MahjongSceneController {
 
   private applyQualitySettings(): void {
     const quality = this.qualityPreset;
-    // 合理限制 DPR（最高 1.5），在 150%/200% HiDPI 屏幕上既保持手牌锐利又可节省 44% 像素填充开销
-    const maxDpr = this.isSoftwareRenderer ? 1 : quality === 'low' ? 1 : quality === 'medium' ? 1.25 : 1.5;
+    // 均衡档直出 2x、高清档最高 2.5x Retina 像素比，彻底消除牌河与对手副露的缩放发糊；软渲染保持 1x 保证流畅
+    const maxDpr = this.isSoftwareRenderer ? 1 : quality === 'low' ? 1.25 : quality === 'medium' ? 2 : 2.5;
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, maxDpr));
     // 低/中画质使用已烘焙的接触软阴影（0 额外阴影渲染通道），仅高画质开启实时方向光阴影
     const shadows = !this.isSoftwareRenderer && quality === 'high';
@@ -973,7 +999,7 @@ export class MahjongSceneController {
       firedNewDiscard = true;
       const local = toLocal(state.lastDiscard.seat);
       const pan = seatPan(local);
-      this.discardAnimTimers[local] = 0.56;
+      this.discardAnimTimers[local] = local === 0 ? 0.48 : 0.74;
 
       if (matchedPendingLocal && this.pendingLocalDiscard) {
         const pending = this.pendingLocalDiscard;
@@ -1295,7 +1321,7 @@ export class MahjongSceneController {
       start,
       end,
       startScale,
-      endScale: 0.74,
+      endScale: RIVER_TILE_SCALE,
       startRotX,
       endRotX: -Math.PI / 2,
       startRotY: 0,
@@ -1320,11 +1346,11 @@ export class MahjongSceneController {
 
   /** 计算牌河第 discardIndex 张牌在座位局部坐标系下的精准坐标（四方风车对称，零重叠）。 */
   private getRiverSlotLocal(discardIndex: number, yBase: number): { x: number; y: number; z: number } {
-    const riverScale = 0.74;
-    const riverColStep = 0.1045;
+    const riverScale = RIVER_TILE_SCALE;
+    const riverColStep = 0.1202;
     const riverFlatY = yBase + (this.tilePool.tileD * riverScale) / 2 + 0.002;
-    const col0X = -0.188;
-    const rowZs = [0.312, 0.453, 0.594];
+    const col0X = -0.17;
+    const rowZs = [0.312, 0.476, 0.64];
 
     let row = 0;
     let col = 0;
@@ -1389,7 +1415,10 @@ export class MahjongSceneController {
   }
 
   private getTargetHandTiltX(): number {
-    return this.cameraPreset === 'table25d' ? -0.82 : -0.54;
+    if (this.cameraPreset === 'table25d') {
+      return computeTable25dCameraPose(this.camera25dHeight, this.isPortrait, this.camera.aspect).handTiltX;
+    }
+    return -0.54;
   }
 
   private rebuildBoardTiles(preserveFlight?: FlyingTileAnim | null): void {
@@ -1441,15 +1470,28 @@ export class MahjongSceneController {
       // 窄竖屏（如 390×844）当手牌超过 8 张时自动采用双排错层排版，14 张牌放大清晰且 100% 不裁切；桌面横屏严格保持单排构图
       const backRowCount = useTwoTierPortrait ? Math.min(7, regularCount) : 0;
       const frontRegCount = regularCount - backRowCount;
+      const meldTileW = this.tilePool.tileW * MELD_TILE_SCALE;
+      const meldTileH = this.tilePool.tileH * MELD_TILE_SCALE;
+      const estimatedMeldsWidth = p.melds.reduce((acc, m) => {
+        const hasSideways = m.type !== 'an_gang' && m.fromSeat !== undefined && m.fromSeat !== s;
+        return acc + (hasSideways ? 2 * meldTileW + meldTileH : 3 * meldTileW) + 0.038;
+      }, 0);
+      const selfMeldRightEdge = 1.08;
       const frontRowTotalWidth =
         Math.max(0, frontRegCount - 1) * stepX +
         (p.hasDrawnTile ? (frontRegCount > 0 ? drawnGap + stepX : 0) : 0);
       const frontStartX = isFrontRevealed
         ? !useTwoTierPortrait && p.melds.length > 0
-          ? Math.max(-0.99, -frontRowTotalWidth / 2 - p.melds.length * 0.065)
+          ? Math.max(
+              -1.05,
+              Math.min(
+                -frontRowTotalWidth / 2,
+                selfMeldRightEdge - estimatedMeldsWidth - frontRowTotalWidth - 0.16,
+              ),
+            )
           : -frontRowTotalWidth / 2
         : p.melds.length > 0
-          ? -0.78
+          ? -0.82
           : -frontRowTotalWidth / 2;
       const backRowSpan = Math.max(0, backRowCount - 1) * stepX;
       const backStartX = -backRowSpan / 2;
@@ -1623,13 +1665,13 @@ export class MahjongSceneController {
         this.latestDrawnWorldBySeat[localSeat] = mesh.position.clone().applyMatrix4(seatFrame.matrixWorld);
       }
 
-      // 3. 真实副露摆放（适当放大至 0.67 提高可读性；吃/碰/明杠含来源横放牌，暗杠实体背面叠放）
-      const meldScale = 0.67;
+      // 3. 真实副露摆放（放大至 0.86，对手副露齐平手牌外侧，彻底避开牌墙遮挡与底部手牌重叠）
+      const meldScale = MELD_TILE_SCALE;
       const tileWScaled = this.tilePool.tileW * meldScale;
       const tileHScaled = this.tilePool.tileH * meldScale;
-      const meldZ = 0.858;
+      const meldZ = localSeat === 0 ? 0.915 : 0.962;
       const meldFlatY = yBase + (this.tilePool.tileD * meldScale) / 2 + 0.002;
-      let meldCursorX = 0.94;
+      let meldCursorX = localSeat === 0 ? selfMeldRightEdge : localSeat === 2 ? 0.92 : 0.84;
 
       for (const meld of p.melds) {
         const isAnGang = meld.type === 'an_gang';
@@ -1666,7 +1708,7 @@ export class MahjongSceneController {
             tMesh.rotation.x = Math.PI / 2;
           }
           seatFrame.add(tMesh);
-          cursor -= span + 0.004;
+          cursor -= span + 0.005;
         }
 
         if (placedXs.length >= 2) groupCenterX = placedXs[1];
@@ -1686,11 +1728,11 @@ export class MahjongSceneController {
           if (showTopFace) this.trackFace(topMesh, topCode);
           seatFrame.add(topMesh);
         }
-        meldCursorX = cursor - 0.036;
+        meldCursorX = cursor - 0.03;
       }
 
-      // 4. 牌河（放大至 0.74，牌面面积提升 ~30%；四方风车错位排布确保 4 角永不重叠且与转盘/牌墙分离）
-      const riverScale = 0.74;
+      // 4. 牌河（放大至 0.80，四方风车错位排布确保 4 角永不重叠且与转盘/牌墙分离）
+      const riverScale = RIVER_TILE_SCALE;
 
       for (let di = 0; di < p.discards.length; di++) {
         const slot = this.getRiverSlotLocal(di, yBase);
@@ -1934,7 +1976,7 @@ export class MahjongSceneController {
           start,
           end,
           startScale: 0.62,
-          endScale: 0.74,
+          endScale: RIVER_TILE_SCALE,
           startRotX: Math.PI / 2,
           endRotX: -Math.PI / 2,
           startRotY: localSeat * (Math.PI / 2),
@@ -1968,6 +2010,7 @@ export class MahjongSceneController {
       this.lastDiscardArrow.visible = false;
     }
 
+    const isOpponent = localSeat !== 0;
     const mesh = this.tilePool.createTileMesh(code, this.tileBackStyle);
     mesh.scale.setScalar(0.86);
     mesh.position.copy(start);
@@ -1977,15 +2020,15 @@ export class MahjongSceneController {
       start,
       end,
       startScale: 0.86,
-      endScale: 0.74,
-      startRotX: -0.35,
+      endScale: RIVER_TILE_SCALE,
+      startRotX: isOpponent ? -0.18 : -0.35,
       endRotX: -Math.PI / 2,
       startRotY: localSeat * (Math.PI / 2),
       endRotY: localSeat * (Math.PI / 2),
-      arcHeight: 0.21,
+      arcHeight: isOpponent ? 0.28 : 0.21,
       elapsed: 0,
       delay: 0,
-      duration: 0.19,
+      duration: isOpponent ? 0.36 : 0.19,
       spin: false,
       hiddenTargetMesh: targetMesh,
       revealDiscardRing: Boolean(targetMesh),
@@ -2470,6 +2513,16 @@ export class MahjongSceneController {
     return { x: cx, z: cz };
   }
 
+  private handleWheel = (e: WheelEvent) => {
+    if (this.mode !== 'game' || this.cameraPreset !== 'table25d' || this.backgroundCovered) return;
+    if (Math.abs(e.deltaY) < 1) return;
+    e.preventDefault();
+    const next = adjustCamera25dHeightByWheel(this.camera25dHeight, e.deltaY);
+    if (next === this.camera25dHeight) return;
+    this.camera25dHeight = next;
+    this.callbacks.onCamera25dHeightChange?.(next);
+  };
+
   private onWindowResize = () => {
     this.handleResize();
   };
@@ -2706,9 +2759,34 @@ export class MahjongSceneController {
       } else if (this.discardAnimTimers[i] > 0) {
         this.discardAnimTimers[i] = Math.max(0, this.discardAnimTimers[i] - dt);
         if (rig && rig.root.visible && !this.choreographer.isSeatBusy(i)) {
-          const p = Math.sin((this.discardAnimTimers[i] / 0.56) * Math.PI);
-          rig.rightArm.rotation.x = -0.26 - 0.98 * p;
-          rig.torsoGroup.rotation.x = 0.14 * p;
+          if (i !== 0) {
+            // 对手拟人出牌两段动作：先抬爪选牌微倾，再利落甩出落河后收爪
+            const progress = 1 - this.discardAnimTimers[i] / 0.74;
+            if (progress < 0.34) {
+              const t = Math.sin((progress / 0.34) * (Math.PI / 2));
+              rig.torsoGroup.rotation.x = 0.08 * t;
+              rig.headGroup.rotation.x = 0.1 * t;
+              rig.rightArm.rotation.x = -0.26 - 0.52 * t;
+              rig.rightArm.rotation.z = -0.06 - 0.18 * t;
+            } else if (progress < 0.68) {
+              const t = (progress - 0.34) / 0.34;
+              const s = Math.sin(t * Math.PI);
+              rig.torsoGroup.rotation.x = 0.08 + 0.13 * s;
+              rig.headGroup.rotation.x = 0.1 + 0.06 * s;
+              rig.rightArm.rotation.x = -0.78 - 0.62 * s;
+              rig.rightArm.rotation.z = -0.24 + 0.34 * t;
+            } else {
+              const remain = 1 - (progress - 0.68) / 0.32;
+              rig.torsoGroup.rotation.x = 0.08 * remain;
+              rig.headGroup.rotation.x = 0.1 * remain;
+              rig.rightArm.rotation.x = -0.26 - 0.52 * remain;
+              rig.rightArm.rotation.z = -0.06 + 0.16 * remain;
+            }
+          } else {
+            const p = Math.sin((this.discardAnimTimers[i] / 0.48) * Math.PI);
+            rig.rightArm.rotation.x = -0.26 - 0.98 * p;
+            rig.torsoGroup.rotation.x = 0.14 * p;
+          }
         }
       } else if (this.meldAnimTimers[i] > 0) {
         this.meldAnimTimers[i] = Math.max(0, this.meldAnimTimers[i] - dt);
@@ -2719,6 +2797,25 @@ export class MahjongSceneController {
           rig.rightArm.rotation.x = -0.26 - 0.86 * p;
           rig.leftArm.rotation.z = 0.06 - 0.28 * p;
           rig.rightArm.rotation.z = -0.06 + 0.28 * p;
+        }
+      } else if (
+        i !== 0 &&
+        rig &&
+        rig.root.visible &&
+        !this.choreographer.isSeatBusy(i) &&
+        this.roomState?.phase === 'playing' &&
+        this.roomState.turnPhase === 'discard'
+      ) {
+        const serverSeat = (this.roomState.viewerSeat + i) % 4;
+        if (serverSeat === this.roomState.currentTurnSeat) {
+          // 对手轮次约 1 秒思考期：低头扫牌 + 右爪轻点犹豫的拟人细节
+          const scan = Math.sin(this.elapsed * 3.1 + i * 1.7);
+          const tap = Math.sin(this.elapsed * 5.2 + i);
+          rig.headGroup.rotation.y += scan * 0.16;
+          rig.headGroup.rotation.x += 0.13 + Math.sin(this.elapsed * 2.2) * 0.03;
+          rig.torsoGroup.rotation.x += 0.08;
+          rig.rightArm.rotation.x = -0.58 + tap * 0.1;
+          rig.rightArm.rotation.z = -0.14 + Math.sin(this.elapsed * 2.5 + i) * 0.1;
         }
       }
     }
@@ -2926,17 +3023,16 @@ export class MahjongSceneController {
       this._camLookTarget.set(offset * Math.cos(angle), overview ? 0.96 : 1.06, -offset * Math.sin(angle));
     } else {
       switch (this.cameraPreset) {
-        case 'table25d':
-          if (this.isPortrait) {
-            // 2.5D 竖屏雀桌视角：高俯角看清四方牌河，同时完整容纳双排手牌
-            this._camPosTarget.set(0, 4.35, 3.05);
-            this._camLookTarget.set(0, 1.02, 0.1);
-          } else {
-            // 2.5D 雀桌主视角（~48° 高俯角）：四家牌河与副露无遮挡放大清晰可见，三家猫咪自然入镜，手牌居中好点
-            this._camPosTarget.set(0, 4.08, 2.78);
-            this._camLookTarget.set(0, 1.02, 0.04);
-          }
+        case 'table25d': {
+          const pose = computeTable25dCameraPose(
+            this.camera25dHeight,
+            this.isPortrait,
+            this.camera.aspect,
+          );
+          this._camPosTarget.set(pose.pos[0], pose.pos[1], pose.pos[2]);
+          this._camLookTarget.set(pose.lookAt[0], pose.lookAt[1], pose.lookAt[2]);
           break;
+        }
         case 'classic':
           if (this.isPortrait) {
             // 竖屏自适应经典视角：完整容纳双排 14 张手牌与对家猫咪，不暴露桌底多余空地
@@ -3090,6 +3186,49 @@ export class MahjongSceneController {
     }
   }
 
+  private clearCenterDialProjection(): void {
+    if (this.lastCenterDialKey) {
+      this.lastCenterDialKey = '';
+      this.callbacks.onCenterDialProjected?.(null);
+    }
+  }
+
+  /** 将 3D 牌桌中央骰子盘（[-0.225, +0.225]）实时投影到屏幕坐标，供吃碰打牌短促提示精准落位 */
+  private emitCenterDialAnchor(w: number, h: number): void {
+    if (!this.roomState || this.roomState.phase !== 'playing') {
+      this.clearCenterDialProjection();
+      return;
+    }
+    const dialY = this.teahouse.tableTopY + 0.012;
+    this._proj.set(0, dialY, 0).project(this.camera);
+    if (this._proj.z < -1 || this._proj.z > 1) {
+      this.clearCenterDialProjection();
+      return;
+    }
+    const cx = ((this._proj.x + 1) / 2) * w;
+    const cy = (-(this._proj.y - 1) / 2) * h;
+
+    this._proj.set(-0.225, dialY, 0).project(this.camera);
+    const lx = ((this._proj.x + 1) / 2) * w;
+    this._proj.set(0.225, dialY, 0).project(this.camera);
+    const rx = ((this._proj.x + 1) / 2) * w;
+
+    this._proj.set(0, dialY, -0.225).project(this.camera);
+    const ty = (-(this._proj.y - 1) / 2) * h;
+    this._proj.set(0, dialY, 0.225).project(this.camera);
+    const by = (-(this._proj.y - 1) / 2) * h;
+
+    const qx = Math.round(Math.max(84, Math.min(w - 84, cx)) / 2) * 2;
+    const qy = Math.round(Math.max(84, Math.min(h - 96, cy)) / 2) * 2;
+    const qw = Math.round(Math.max(96, Math.abs(rx - lx)) / 2) * 2;
+    const qh = Math.round(Math.max(64, Math.abs(by - ty)) / 2) * 2;
+    const key = `${qx},${qy},${qw},${qh}`;
+    if (this.lastCenterDialKey !== key) {
+      this.lastCenterDialKey = key;
+      this.callbacks.onCenterDialProjected?.({ x: qx, y: qy, width: qw, height: qh });
+    }
+  }
+
   /**
    * 仅投影方言吐槽气泡与观战者头顶标；对局中四家玩家名牌改由 HUD 统一稳健锚定，
    * 彻底杜绝名牌重复、抖动及遮挡猫咪脸部/耳朵的问题！
@@ -3103,6 +3242,9 @@ export class MahjongSceneController {
       if (this.lastHandActionBottom !== null || this.lastHandAnchorsKey !== '') {
         this.clearHandProjections();
       }
+      if (this.lastCenterDialKey !== '') {
+        this.clearCenterDialProjection();
+      }
       return;
     }
 
@@ -3110,6 +3252,7 @@ export class MahjongSceneController {
     const w = this.container.clientWidth || window.innerWidth;
     const h = this.container.clientHeight || window.innerHeight;
     this.emitHandActionAnchor(w, h);
+    this.emitCenterDialAnchor(w, h);
     const labels: ProjectedLabel[] = [];
     const baseSeat = this.roomState.viewerSeat;
 
@@ -3220,6 +3363,7 @@ export class MahjongSceneController {
     this.renderer.domElement.removeEventListener('pointerdown', this.handlePointerDown);
     this.renderer.domElement.removeEventListener('pointerup', this.handlePointerUp);
     this.renderer.domElement.removeEventListener('pointercancel', this.handlePointerCancel);
+    this.renderer.domElement.removeEventListener('wheel', this.handleWheel);
     window.removeEventListener('keydown', this.handleKeyDown);
     window.removeEventListener('keyup', this.handleKeyUp);
     window.removeEventListener('blur', this.handleBlur);

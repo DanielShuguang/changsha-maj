@@ -1452,8 +1452,8 @@ export function buildTeahouseScene(scene: THREE.Scene, maxAnisotropy: number): T
   const hemi = new THREE.HemisphereLight(0xe3edff, 0x704135, 0.46);
   root.add(hemi);
 
-  const keyLight = new THREE.DirectionalLight(0xffe2b0, 1.62);
-  keyLight.position.set(-3.2, 6.4, -5.6);
+  const keyLight = new THREE.DirectionalLight(0xffe2b0, 1.38);
+  keyLight.position.set(-4.6, 6.6, -2.6);
   keyLight.shadow.radius = 2.2;
   keyLight.castShadow = true;
   keyLight.shadow.mapSize.set(1024, 1024);
@@ -1469,13 +1469,13 @@ export function buildTeahouseScene(scene: THREE.Scene, maxAnisotropy: number): T
   root.add(keyLight);
 
   // 从东南侧给面部和牌面柔和补光。
-  const rimLight = new THREE.DirectionalLight(0xfff2dc, 0.56);
+  const rimLight = new THREE.DirectionalLight(0xfff2dc, 0.48);
   rimLight.position.set(4.1, 3.2, 4.8);
   root.add(rimLight);
 
-  // 顶部静态暖色茶馆主吊灯点光（取代原先 4 盏随灯笼每帧移动的全屋 PointLight）
-  const overheadWarmLight = new THREE.PointLight(0xffcc8a, 6.5, 7.5, 2);
-  overheadWarmLight.position.set(0, 4.65, 0);
+  // 顶部静态暖色茶馆主吊灯点光（柔化照度避免桌面高光反光）
+  const overheadWarmLight = new THREE.PointLight(0xffcc8a, 3.8, 7.5, 2);
+  overheadWarmLight.position.set(0, 4.75, 0);
   root.add(overheadWarmLight);
 
   const dieFaceRotations: Record<number, [number, number, number]> = {

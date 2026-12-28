@@ -24,11 +24,11 @@ export function resolveActionStamp(anim: LastActionAnim | null | undefined): Act
   const label = anim.label ?? '';
 
   if (anim.type === 'chi') {
-    return { stamp: '吃', theme: 'jade', highImpact: false, durationMs: 1150 };
+    return { stamp: '吃', theme: 'jade', highImpact: false, durationMs: 720 };
   }
 
   if (anim.type === 'peng') {
-    return { stamp: '碰', theme: 'teal', highImpact: false, durationMs: 1150 };
+    return { stamp: '碰', theme: 'teal', highImpact: false, durationMs: 720 };
   }
 
   if (anim.type === 'gang') {
@@ -41,7 +41,7 @@ export function resolveActionStamp(anim: LastActionAnim | null | undefined): Act
         subtitle: `${kind} · ${anim.dice[0]}+${anim.dice[1]}=${sum} · 亮${count}张`,
         theme: 'violet',
         highImpact: true,
-        durationMs: 1850,
+        durationMs: 1300,
       };
     }
     return {
@@ -49,7 +49,7 @@ export function resolveActionStamp(anim: LastActionAnim | null | undefined): Act
       subtitle: '补张摸尾牌',
       theme: 'gold',
       highImpact: true,
-      durationMs: 1450,
+      durationMs: 950,
     };
   }
 
@@ -60,7 +60,7 @@ export function resolveActionStamp(anim: LastActionAnim | null | undefined): Act
       subtitle: sum ? `摇骰 ${sum}` : label,
       theme: 'gold',
       highImpact: true,
-      durationMs: 2000,
+      durationMs: 1400,
     };
   }
 
@@ -71,7 +71,7 @@ export function resolveActionStamp(anim: LastActionAnim | null | undefined): Act
         subtitle: label,
         theme: 'crimson',
         highImpact: true,
-        durationMs: 2400,
+        durationMs: 1750,
       };
     }
     if (label.includes('杠上开花')) {
@@ -80,7 +80,7 @@ export function resolveActionStamp(anim: LastActionAnim | null | undefined): Act
         subtitle: label,
         theme: 'crimson',
         highImpact: true,
-        durationMs: 2400,
+        durationMs: 1750,
       };
     }
     if (label.includes('抢杠胡')) {
@@ -89,7 +89,7 @@ export function resolveActionStamp(anim: LastActionAnim | null | undefined): Act
         subtitle: label,
         theme: 'crimson',
         highImpact: true,
-        durationMs: 2200,
+        durationMs: 1600,
       };
     }
     return {
@@ -97,7 +97,7 @@ export function resolveActionStamp(anim: LastActionAnim | null | undefined): Act
       subtitle: label || undefined,
       theme: 'crimson',
       highImpact: true,
-      durationMs: 2100,
+      durationMs: 1500,
     };
   }
 

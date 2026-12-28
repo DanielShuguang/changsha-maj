@@ -470,6 +470,11 @@ export async function createAppServer(options: AppServerOptions = {}) {
       res.status(400).json({ error: '缺少房间号' });
       return;
     }
+    const targetRoom = rm.getRoom(code);
+    if (targetRoom && !targetRoom.isSinglePlayer) {
+      res.status(403).json({ error: '好友开黑包厢禁止使用 AI 提示' });
+      return;
+    }
     try {
       const advice = await rm.getAIAdviceForUser(code, req.user!.id);
       if (!advice) {
@@ -487,6 +492,11 @@ export async function createAppServer(options: AppServerOptions = {}) {
     const code = String(req.params.code ?? '').trim();
     if (!code) {
       res.status(400).json({ error: '缺少房间号' });
+      return;
+    }
+    const targetRoom = rm.getRoom(code);
+    if (targetRoom && !targetRoom.isSinglePlayer) {
+      res.status(403).json({ error: '好友开黑包厢禁止使用读牌雷达' });
       return;
     }
     try {

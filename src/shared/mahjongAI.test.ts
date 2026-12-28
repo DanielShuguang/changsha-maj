@@ -226,6 +226,9 @@ test('AI 海底摸牌与动态思考时间 + 计算耗时性能验证', () => {
 
   const simpleDelay = computeAIThinkDelayMs(1, 40, false, false);
   const complexDelay = computeAIThinkDelayMs(9, 10, false, false);
+  const reactDelay = computeAIThinkDelayMs(2, 30, false, true);
+  assert.ok(simpleDelay >= 750, `expected human-friendly AI discard pace >= 750ms, got ${simpleDelay}ms`);
+  assert.ok(reactDelay >= 520, `expected human-friendly AI reaction pace >= 520ms, got ${reactDelay}ms`);
   assert.ok(complexDelay > simpleDelay);
 
   // 性能校验：100 次完整 14 张弃牌评估总耗时应远低于 250ms（单步 < 2.5ms）

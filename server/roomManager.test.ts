@@ -884,32 +884,23 @@ function captureDogBarks(manager: RoomManager): FightEvent[] {
   return events;
 }
 
-test('点击狗叫：被点的座位广播狗叫，围观猫不能被选为目标', t => {
+test('手动指定别人狗叫已禁用：点击座位或围观猫均不广播狗叫', t => {
   const { manager, code } = fixture(t);
   const events = captureDogBarks(manager);
   manager.triggerFight(code, 'test-0', 'dog_bark', 'spectator', 'someone');
-  assert.equal(events.length, 0);
   manager.triggerFight(code, 'test-0', 'dog_bark', 'seat', '2');
-  assert.deepEqual(events.map((e) => [e.targetId, e.dogReason]), [['2', undefined]]);
+  assert.equal(events.length, 0);
 });
 
-test('打出后听牌型大胡自动狗叫，每局只叫一次；普通手牌不叫', t => {
+test('打出后听牌型大胡不再自动狗叫', t => {
   const { room, manager, code } = fixture(t);
   const events = captureDogBarks(manager);
   const s = room.seats[0];
   s.hand = [0,0,0,1,2,3,4,5,6,7,8,8,8];
   s.drawnTile = 26;
   manager.handlePlayerDiscard(code, host.id, 26);
-  assert.deepEqual(events.map((e) => [e.targetId, e.dogReason]), [['0', 'big_hand']]);
-  manager['checkDogBigHand'](room, 0);
-  assert.equal(events.length, 1);
-
-  const plain = fixture(t);
-  const plainEvents = captureDogBarks(plain.manager);
-  plain.room.seats[0].drawnTile = 26;
-  plain.manager.handlePlayerDiscard(plain.code, host.id, 26);
-  assert.equal(plain.room.seats[0].discards.length, 1);
-  assert.equal(plainEvents.length, 0);
+  assert.equal(room.seats[0].discards.length, 1);
+  assert.equal(events.length, 0);
 });
 
 test('自摸后输分的三家等胡牌动画后一起狗叫', t => {
@@ -923,6 +914,15 @@ test('自摸后输分的三家等胡牌动画后一起狗叫', t => {
   assert.equal(events.length, 0);
   t.mock.timers.tick(1500);
   assert.deepEqual(events.map((e) => [e.targetId, e.dogReason]), [['1', 'lose'], ['2', 'lose'], ['3', 'lose']]);
+});
+
+test('好友开黑房间禁止请求 AI 一选与读牌雷达', async t => {
+  const { room, manager, code } = fixture(t);
+  room.isSinglePlayer = false;
+  const advice = await manager.getAIAdviceForUser(code, host.id);
+  const radar = await manager.getTileRadarForUser(code, host.id);
+  assert.equal(advice, null);
+  assert.equal(radar, null);
 });
 
 /** 假模型：按座位返回固定的 value，危险度全 0.12（恐惧 40），可手动卡住推理模拟慢返回 */

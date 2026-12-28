@@ -19,10 +19,17 @@ import {
   copyTextWithFallback,
   triggerHaptic,
 } from '../shared/playAssist';
+import {
+  CAMERA_25D_PRESET_STOPS,
+  DEFAULT_CAMERA_25D_HEIGHT,
+  clampCamera25dHeight,
+  formatCamera25dHeightLabel,
+} from '../shared/camera25d';
 import { teahouseAudio } from '../engine/audio';
 import { CatAvatar } from './CatAvatar';
 import { MahjongTile } from './MahjongTile';
 import type {
+  ProjectedCenterDialAnchor,
   ProjectedHandTileAnchor,
   ProjectedLabel,
 } from '../engine/mahjongSceneController';
@@ -43,6 +50,7 @@ import type {
 } from '../shared/types';
 import {
   Activity,
+  ArrowUpDown,
   Ban,
   Bot,
   Camera,
@@ -76,10 +84,12 @@ interface GameHudProps {
   labels: ProjectedLabel[];
   handActionBottomPx?: number | null;
   handTileAnchors?: ProjectedHandTileAnchor[];
+  centerDialAnchor?: ProjectedCenterDialAnchor | null;
   selectedHandKey: string | null;
   hoveredHandKey?: string | null;
   onTingMarkersChange?: (active: boolean) => void;
   cameraPreset: CameraPreset;
+  camera25dHeight?: number;
   tileBackStyle: TileBackStyle;
   focusMode: boolean;
   muted: boolean;
@@ -91,6 +101,7 @@ interface GameHudProps {
   incomingFight: FightEvent | null;
   fightTarget: { type: 'seat' | 'spectator'; id: string; name: string } | null;
   onSetCameraPreset: (p: CameraPreset) => void;
+  onSetCamera25dHeight?: (height: number) => void;
   onToggleTrainingMode: () => void;
   onToggleFocusMode: () => void;
   onToggleMute: () => void;
@@ -123,7 +134,6 @@ interface GameHudProps {
 
 const FIGHT_MOVES: { id: FightMoveId; label: string; desc: string; seatOnly?: boolean }[] = [
   { id: 'paper_ball', label: '偷丢纸团', desc: '悄悄砸它一下，它会以为是旁边的猫干的', seatOnly: true },
-  { id: 'dog_bark', label: '狗叫', desc: '噗的一声变成白狗，冲着牌桌狂吠', seatOnly: true },
   { id: 'table_punch', label: '贴脸重拳', desc: '沿红木框或下桌冲过去啪一巴掌' },
   { id: 'throw_mouse', label: '丢大老鼠', desc: '抓只灰老鼠狠狠丢脸，吓到原地炸毛' },
   { id: 'tea_splash', label: '推杯泼茶', desc: '推歪茶杯泼对方一身热茶' },
@@ -653,10 +663,12 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
   labels,
   handActionBottomPx = null,
   handTileAnchors = [],
+  centerDialAnchor = null,
   selectedHandKey,
   hoveredHandKey = null,
   onTingMarkersChange,
   cameraPreset,
+  camera25dHeight = DEFAULT_CAMERA_25D_HEIGHT,
   tileBackStyle,
   focusMode,
   muted,
@@ -668,6 +680,7 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
   incomingFight,
   fightTarget,
   onSetCameraPreset,
+  onSetCamera25dHeight,
   onToggleTrainingMode,
   onToggleFocusMode,
   onToggleMute,
@@ -711,7 +724,11 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
     setTileRadarLoading(false);
   }, [room.turnId, room.turnPhase, room.phase, room.roomCode]);
 
+  // 仅单人练习局开放 AI 训练 / AI 一选 / 读牌雷达；好友开黑包厢全程禁用
+  const aiAssistAllowed = room.isSinglePlayer;
+
   const handleRequestNNAdvice = useCallback(async () => {
+    if (!aiAssistAllowed) return;
     const reqTurnId = room.turnId;
     setNnAdviceDismissedTurn(null);
     setNnAdviceLoading(true);
@@ -726,9 +743,10 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
     } finally {
       setNnAdviceLoading(false);
     }
-  }, [room.roomCode, room.turnId]);
+  }, [aiAssistAllowed, room.roomCode, room.turnId]);
 
   const handleRequestTileRadar = useCallback(async () => {
+    if (!aiAssistAllowed) return;
     if (tileRadar && tileRadar.turnId === room.turnId) {
       setTileRadar(null);
       return;
@@ -746,16 +764,24 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
     } finally {
       setTileRadarLoading(false);
     }
-  }, [room.roomCode, room.turnId, tileRadar]);
+  }, [aiAssistAllowed, room.roomCode, room.turnId, tileRadar]);
   const [showTauntWheel, setShowTauntWheel] = useState(false);
   const [showTingPopover, setShowTingPopover] = useState(false);
+  const [showHeightPopover, setShowHeightPopover] = useState(false);
   const [copiedRoom, setCopiedRoom] = useState(false);
   const [copyFallbackText, setCopyFallbackText] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (cameraPreset !== 'table25d') {
+      setShowHeightPopover(false);
+    }
+  }, [cameraPreset]);
 
   useEffect(() => {
     if (dismissPopoversSeq <= 0) return;
     setShowTauntWheel(false);
     setShowTingPopover(false);
+    setShowHeightPopover(false);
     setTileRadar(null);
     setCopyFallbackText(null);
   }, [dismissPopoversSeq]);
@@ -772,8 +798,8 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
 
   useEffect(() => {
     if (!discard) return;
-    // 1.45 秒一闪而过看不清，留到 3.5 秒；下一张牌打出时会直接替换
-    const timer = window.setTimeout(() => setDiscard(null), discard.dice ? 4000 : 3500);
+    // 短促清晰地落在中央骰子区，迅速收起不滞留挡牌；下一张牌打出时会直接替换
+    const timer = window.setTimeout(() => setDiscard(null), discard.dice ? 2000 : 1050);
     return () => clearTimeout(timer);
   }, [discard]);
 
@@ -942,13 +968,18 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
   }, [hasTingMarkers, focusedTileCode, discardTingMap]);
 
   const activeNNAdvice =
-    nnAdvice && nnAdvice.turnId === room.turnId && room.phase === 'playing' ? nnAdvice : null;
+    aiAssistAllowed && nnAdvice && nnAdvice.turnId === room.turnId && room.phase === 'playing'
+      ? nnAdvice
+      : null;
   const activeTileRadar =
-    tileRadar && tileRadar.turnId === room.turnId && room.phase === 'playing' ? tileRadar : null;
+    aiAssistAllowed && tileRadar && tileRadar.turnId === room.turnId && room.phase === 'playing'
+      ? tileRadar
+      : null;
   const nnTop1 = activeNNAdvice?.candidates[0] ?? null;
 
   const canRequestNNAdvice = Boolean(
-    room.phase === 'playing' &&
+    aiAssistAllowed &&
+      room.phase === 'playing' &&
       room.viewerRole === 'player' &&
       (isMyDiscardTurn ||
         Boolean(room.myReaction) ||
@@ -956,9 +987,10 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
         (room.turnPhase === 'haidi' && room.currentTurnSeat === room.viewerSeat)),
   );
 
-  // 训练模式开启时自动请求神经网络 AI 一选（不再展示老规则启发式一选）
+  // 训练模式开启时自动请求神经网络 AI 一选（仅单人局生效）
   useEffect(() => {
     if (
+      !aiAssistAllowed ||
       !trainingMode ||
       !canRequestNNAdvice ||
       activeNNAdvice ||
@@ -1138,7 +1170,25 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
             <span className="max-sm:hidden [@media(max-height:520px)]:hidden group-data-[virtual-landscape=true]/stage:hidden">{activeCameraLabel}</span>
           </button>
 
-          {room.viewerRole === 'player' && (
+          {cameraPreset === 'table25d' && onSetCamera25dHeight && (
+            <button
+              type="button"
+              onClick={() => setShowHeightPopover((v) => !v)}
+              aria-label="调节 2.5D 镜头高度"
+              aria-expanded={showHeightPopover}
+              title={`2.5D 镜头高度：${formatCamera25dHeightLabel(camera25dHeight)}（${Math.round(camera25dHeight * 100)}%）`}
+              className={`th-pill inline-flex items-center justify-center gap-1 rounded-lg px-2 py-1 text-xs font-medium transition-colors whitespace-nowrap max-sm:min-h-[30px] max-sm:min-w-[30px] max-sm:px-1 [@media(max-height:520px)]:px-1.5 [@media(max-height:520px)]:py-1 [@media(max-height:520px)]:text-[10px] ${
+                showHeightPopover
+                  ? 'border-[#e6c46d]/85 bg-[#332110]/95 text-[#ffe8ab]'
+                  : 'text-[#efe0c4] hover:border-[#dfc070]'
+              }`}
+            >
+              <ArrowUpDown className="h-3.5 w-3.5 text-[#dfc070]" />
+              <span className="max-sm:hidden [@media(max-height:520px)]:hidden group-data-[virtual-landscape=true]/stage:hidden">高度</span>
+            </button>
+          )}
+
+          {room.viewerRole === 'player' && aiAssistAllowed && (
             <button
               type="button"
               onClick={onToggleTrainingMode}
@@ -1226,6 +1276,67 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
               <LogOut className="h-4 w-4 max-sm:h-3.5 max-sm:w-3.5" />
               退出围观
             </button>
+          )}
+
+          {showHeightPopover && cameraPreset === 'table25d' && onSetCamera25dHeight && (
+            <div
+              role="dialog"
+              aria-label="2.5D 镜头高度调节"
+              className="th-panel absolute right-0 top-full z-40 mt-1.5 w-56 rounded-xl border-[#7c5b34]/90 bg-[#1a110b]/96 p-3 shadow-2xl"
+            >
+              <div className="mb-2 flex items-center justify-between">
+                <span className="inline-flex items-center gap-1 text-xs font-bold text-[#f3dfb6]">
+                  <ArrowUpDown className="h-3.5 w-3.5 text-[#dfc070]" />
+                  2.5D 高度
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <span className="font-num text-[11px] font-semibold text-[#e6c982]">
+                    {Math.round(camera25dHeight * 100)}%
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowHeightPopover(false)}
+                    aria-label="关闭高度调节"
+                    className="rounded p-0.5 text-[#bfa88a] hover:bg-[#322014] hover:text-white"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                <span className="text-[10px] text-[#a79075]">低</span>
+                <input
+                  type="range"
+                  aria-label="2.5D 实时高度滑条"
+                  min={0}
+                  max={1}
+                  step={0.02}
+                  value={camera25dHeight}
+                  onChange={(e) => onSetCamera25dHeight(clampCamera25dHeight(Number(e.target.value)))}
+                  className="flex-1 accent-[#d6ad58]"
+                />
+                <span className="text-[10px] text-[#a79075]">高</span>
+              </div>
+              <div className="mt-2 grid grid-cols-3 gap-1">
+                {CAMERA_25D_PRESET_STOPS.map((stop) => {
+                  const active = Math.abs(camera25dHeight - stop.height) <= 0.08;
+                  return (
+                    <button
+                      key={stop.id}
+                      type="button"
+                      onClick={() => onSetCamera25dHeight(stop.height)}
+                      className={`rounded-md py-1 text-[11px] font-semibold transition-colors ${
+                        active
+                          ? 'bg-[#c99b44] text-[#1a1008]'
+                          : 'bg-[#26180f] text-[#bca587] hover:bg-[#382316]'
+                      }`}
+                    >
+                      {stop.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
           )}
         </div>
       </div>
@@ -1513,144 +1624,6 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
               );
             })}
 
-          {gang && gangPlayer && (() => {
-            const isDiceGang = Boolean(gang.dice);
-            const isGangPaoActive = specialReaction.kind === 'gang_pao';
-            const isSelfGangFlower = Boolean(hasKaiShaiReveal && room.mySelfActions?.canHu);
-            const kindLabel = gang.label?.split(' · ')[0] ?? '杠';
-            const distanceMatch = gang.label?.match(/倒数第\d+墩/);
-            const diceSum = gang.dice ? gang.dice[0] + gang.dice[1] : null;
-            return (
-              <div
-                key={gang.id}
-                role="status"
-                className={`th-panel th-animate-callout flex max-w-[94vw] flex-wrap items-center justify-center gap-2.5 rounded-xl border-2 px-3.5 py-2 text-xs shadow-2xl max-sm:gap-1.5 max-sm:px-2.5 max-sm:py-1.5 ${
-                  isGangPaoActive
-                    ? 'border-[#f4826e] bg-gradient-to-r from-[#3a0f0c]/96 via-[#521510]/96 to-[#3a0f0c]/96'
-                    : isSelfGangFlower
-                      ? 'border-[#f5d276] bg-gradient-to-r from-[#4b1a12]/96 via-[#642216]/96 to-[#4b1a12]/96'
-                      : isDiceGang
-                        ? 'border-[#df9ed2]/85 bg-gradient-to-r from-[#2c1228]/95 via-[#3b1835]/95 to-[#2c1228]/95'
-                        : 'border-[#e4c26b]/85 bg-gradient-to-r from-[#29190d]/95 via-[#382311]/95 to-[#29190d]/95'
-                }`}
-              >
-                <div className="flex items-center gap-2">
-                  <CatAvatar
-                    cat={gangPlayer.catConfig}
-                    paperStripCount={gangPlayer.paperStripCount}
-                    size={28}
-                    highlight={isDiceGang || isGangPaoActive}
-                  />
-                  <div className="leading-snug">
-                    <div className="flex items-center gap-1.5">
-                      <span className="max-w-28 truncate font-bold text-[#f7e1a8]">
-                        {gangPlayer.catConfig.name}
-                      </span>
-                      <span
-                        className={`rounded px-1.5 py-0.5 text-[10px] font-black tracking-wide ${
-                          isGangPaoActive
-                            ? 'bg-[#b8281f] text-[#fff2d6]'
-                            : isDiceGang
-                              ? 'bg-[#742964] text-[#ffe6fa]'
-                              : 'bg-[#805519] text-[#fff2d2]'
-                        }`}
-                      >
-                        {isGangPaoActive ? '杠上炮警戒' : isDiceGang ? `${kindLabel}·开骰` : `${kindLabel}·补张`}
-                      </span>
-                    </div>
-                    <div className="mt-0.5 text-[11px] text-[#d9c4a3]">
-                      {gang.tile != null ? `杠牌 ${tileLabel(gang.tile)}` : '杠牌'}
-                      {distanceMatch ? ` · ${distanceMatch[0]}` : ''}
-                    </div>
-                  </div>
-                </div>
-
-                {gang.tile != null && (
-                  <MahjongTile code={gang.tile} size="xs" backStyle={tileBackStyle} />
-                )}
-
-                {gang.dice && (
-                  <div className="flex items-center gap-1.5 border-l border-[#e4c26b]/35 pl-2.5">
-                    <DiceFace value={gang.dice[0]} size="md" delayMs={0} />
-                    <DiceFace value={gang.dice[1]} size="md" delayMs={90} />
-                    <div className="leading-tight">
-                      <div className="font-num text-xs font-black text-[#ffe69e]">
-                        {gang.dice[0]}+{gang.dice[1]}={diceSum}
-                      </div>
-                      <div className="text-[10px] text-[#e2c2dc]">
-                        {!revealed.length
-                          ? '跳过未亮牌'
-                          : isSelfGangFlower
-                            ? '杠上开花可胡！'
-                            : isGangPaoActive
-                              ? '可抢杠上炮！'
-                              : hasKaiShaiReveal
-                                ? '过胡后锁听'
-                                : `亮 ${revealed.length} 张落河`}
-                      </div>
-                    </div>
-                  </div>
-                )}
-
-                <div className="flex items-end gap-1.5 border-l border-[#e4c26b]/35 pl-2.5">
-                  {revealed.map((tile, idx) => {
-                    const hitSelf = hasKaiShaiReveal && room.mySelfActions?.gangHuTile === tile;
-                    const hitPao = isGangPaoActive && room.myReaction?.discardedTile === tile;
-                    const hit = hitSelf || hitPao;
-                    return (
-                      <div
-                        key={`${gang.id}_${tile}_${idx}`}
-                        className="th-animate-tile flex flex-col items-center gap-0.5 text-[11px]"
-                        style={{ animationDelay: `${idx * 85}ms` }}
-                      >
-                        <MahjongTile
-                          code={tile}
-                          size="sm"
-                          backStyle={tileBackStyle}
-                          highlighted={hit}
-                          badge={hitSelf ? '杠开' : hitPao ? '炮胡' : undefined}
-                          badgeTone="red"
-                        />
-                        <span className={hit ? 'font-bold text-[#ffd26a]' : 'text-[#dcc8a8]'}>
-                          {tileLabel(tile)}
-                        </span>
-                      </div>
-                    );
-                  })}
-                  {!gang.dice && !revealed.length && (
-                    <div className="flex items-center gap-1.5 text-[11px] text-[#e6cfa3]">
-                      <MahjongTile faceDown size="xs" backStyle={tileBackStyle} />
-                      <span>尾墩补牌</span>
-                    </div>
-                  )}
-                </div>
-              </div>
-            );
-          })()}
-
-          {/* 可选出牌大图提示 */}
-          {discard && (!gang || (!discard.dice && discard.id > gang.id)) && (
-            <div
-              key={discard.id}
-              role="status"
-              className="th-panel th-animate-callout pointer-events-none flex max-w-full flex-wrap items-center justify-center gap-3 rounded-xl px-3.5 py-2"
-            >
-              <CatAvatar cat={room.players[discard.seat].catConfig} paperStripCount={room.players[discard.seat].paperStripCount} size={32} />
-              <div className="text-xs leading-snug">
-                <div className="font-bold text-[#e6c474]">{room.players[discard.seat].catConfig.name}</div>
-                <div className="font-semibold text-[#fff5e2]">
-                  {discard.dice
-                    ? `开骰 ${discard.dice.join('+')} · ${discard.tiles.map(tileLabel).join('、')}`
-                    : `打出 ${tileLabel(discard.tile)}`}
-                </div>
-              </div>
-              <div className="flex items-end gap-1">
-                {discard.tiles.map((tile, i) => (
-                  <MahjongTile key={i} code={tile} size="md" backStyle={tileBackStyle} />
-                ))}
-              </div>
-            </div>
-          )}
           {room.viewerRole === 'player' &&
             !hasKaiShaiReveal &&
             isMyDiscardTurn &&
@@ -1667,54 +1640,203 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
         </div>
       )}
 
-      {/* ==================== 动作印章 / 打架格挡 / 打架轮盘 / 嘲讽菜单 ==================== */}
-      <div className="pointer-events-none relative flex-1">
-        {activeStamp && !hasKaiShaiReveal && (() => {
-          const style = STAMP_THEME_STYLES[activeStamp.theme];
-          const actor = room.players[activeStamp.seat];
-          return (
-            <div
-              key={activeStamp.id}
-              className="th-animate-stamp pointer-events-none absolute left-1/2 top-[34%] z-20 flex -translate-x-1/2 -translate-y-1/2 flex-col items-center gap-1.5"
-            >
-              <div
-                className={`relative flex items-center gap-2.5 rounded-2xl border-2 px-5 py-2.5 ${style.shell}`}
-              >
-                <span
-                  aria-hidden="true"
-                  className={`pointer-events-none absolute inset-[4px] rounded-[11px] border ${style.ring}`}
-                />
-                {actor && (
-                  <CatAvatar
-                    cat={actor.catConfig}
-                    paperStripCount={actor.paperStripCount}
-                    size={activeStamp.highImpact ? 34 : 28}
-                    highlight={activeStamp.highImpact}
-                  />
-                )}
-                <div className="relative z-10 flex flex-col items-start leading-none">
-                  <span
-                    className={`font-display font-black tracking-[0.14em] drop-shadow-[0_3px_6px_rgba(0,0,0,0.65)] ${style.text} ${
-                      activeStamp.highImpact ? 'text-3xl max-sm:text-2xl' : 'text-2xl max-sm:text-xl'
-                    }`}
-                  >
-                    {activeStamp.stamp}
-                  </span>
-                  <span className={`mt-1 text-[11px] font-semibold tracking-wide ${style.sub}`}>
-                    {actor?.catConfig.name}
-                    {activeStamp.subtitle ? ` · ${activeStamp.subtitle}` : ''}
-                  </span>
-                </div>
-                {activeStamp.dice && (
-                  <div className="relative z-10 ml-1 flex items-center gap-1">
-                    <DiceFace value={activeStamp.dice[0]} size="sm" />
-                    <DiceFace value={activeStamp.dice[1]} size="sm" delayMs={80} />
+      {/* ==================== 中央骰子区锚定提示：开骰/补张 · 吃/碰/杠/胡印章 · 出牌短促提示（绝不遮挡麻将牌河与副露） ==================== */}
+      {room.phase === 'playing' && (() => {
+        const showCenterGang = Boolean(gang && gangPlayer);
+        const showCenterStamp = !showCenterGang && Boolean(activeStamp && !hasKaiShaiReveal);
+        const showCenterDiscard =
+          !showCenterGang &&
+          !showCenterStamp &&
+          Boolean(discard && (!gang || (!discard.dice && discard.id > gang.id)));
+
+        if (!showCenterGang && !showCenterStamp && !showCenterDiscard) return null;
+
+        const centerStyle: React.CSSProperties = centerDialAnchor
+          ? { left: `${centerDialAnchor.x}px`, top: `${centerDialAnchor.y}px` }
+          : { left: '50%', top: '44%' };
+
+        return (
+          <div
+            data-testid="center-dial-callout"
+            style={centerStyle}
+            className="pointer-events-none fixed z-20 flex -translate-x-1/2 -translate-y-1/2 flex-col items-center justify-center"
+          >
+            {showCenterGang && gang && gangPlayer && (() => {
+              const isDiceGang = Boolean(gang.dice);
+              const isGangPaoActive = specialReaction.kind === 'gang_pao';
+              const isSelfGangFlower = Boolean(hasKaiShaiReveal && room.mySelfActions?.canHu);
+              const kindLabel = gang.label?.split(' · ')[0] ?? '杠';
+              const diceSum = gang.dice ? gang.dice[0] + gang.dice[1] : null;
+              return (
+                <div
+                  key={gang.id}
+                  role="status"
+                  className={`th-panel th-animate-callout flex max-w-[min(88vw,320px)] flex-wrap items-center justify-center gap-2 rounded-xl border-2 px-2.5 py-1.5 text-[11px] shadow-2xl ${
+                    isGangPaoActive
+                      ? 'border-[#f4826e] bg-gradient-to-r from-[#3a0f0c]/96 via-[#521510]/96 to-[#3a0f0c]/96'
+                      : isSelfGangFlower
+                        ? 'border-[#f5d276] bg-gradient-to-r from-[#4b1a12]/96 via-[#642216]/96 to-[#4b1a12]/96'
+                        : isDiceGang
+                          ? 'border-[#df9ed2]/85 bg-gradient-to-r from-[#2c1228]/95 via-[#3b1835]/95 to-[#2c1228]/95'
+                          : 'border-[#e4c26b]/85 bg-gradient-to-r from-[#29190d]/95 via-[#382311]/95 to-[#29190d]/95'
+                  }`}
+                >
+                  <div className="flex items-center gap-1.5">
+                    <CatAvatar
+                      cat={gangPlayer.catConfig}
+                      paperStripCount={gangPlayer.paperStripCount}
+                      size={22}
+                      highlight={isDiceGang || isGangPaoActive}
+                    />
+                    <div className="leading-tight">
+                      <div className="flex items-center gap-1">
+                        <span className="max-w-20 truncate font-bold text-[#f7e1a8]">
+                          {gangPlayer.catConfig.name}
+                        </span>
+                        <span
+                          className={`rounded px-1 py-0.5 text-[10px] font-black tracking-wide ${
+                            isGangPaoActive
+                              ? 'bg-[#b8281f] text-[#fff2d6]'
+                              : isDiceGang
+                                ? 'bg-[#742964] text-[#ffe6fa]'
+                                : 'bg-[#805519] text-[#fff2d2]'
+                          }`}
+                        >
+                          {isGangPaoActive ? '杠上炮' : isDiceGang ? `${kindLabel}·开骰` : `${kindLabel}·补张`}
+                        </span>
+                      </div>
+                      {gang.tile != null && (
+                        <div className="text-[10px] text-[#d9c4a3]">杠 {tileLabel(gang.tile)}</div>
+                      )}
+                    </div>
                   </div>
-                )}
+
+                  {gang.dice && (
+                    <div className="flex items-center gap-1 border-l border-[#e4c26b]/35 pl-2">
+                      <DiceFace value={gang.dice[0]} size="sm" delayMs={0} />
+                      <DiceFace value={gang.dice[1]} size="sm" delayMs={70} />
+                      <span className="font-num text-[11px] font-black text-[#ffe69e]">
+                        ={diceSum}
+                      </span>
+                    </div>
+                  )}
+
+                  {revealed.length > 0 && (
+                    <div className="flex items-end gap-1 border-l border-[#e4c26b]/35 pl-2">
+                      {revealed.map((tile, idx) => {
+                        const hitSelf = hasKaiShaiReveal && room.mySelfActions?.gangHuTile === tile;
+                        const hitPao = isGangPaoActive && room.myReaction?.discardedTile === tile;
+                        const hit = hitSelf || hitPao;
+                        return (
+                          <div
+                            key={`${gang.id}_${tile}_${idx}`}
+                            className="th-animate-tile flex flex-col items-center gap-0.5 text-[10px]"
+                            style={{ animationDelay: `${idx * 70}ms` }}
+                          >
+                            <MahjongTile
+                              code={tile}
+                              size="xs"
+                              backStyle={tileBackStyle}
+                              highlighted={hit}
+                              badge={hitSelf ? '杠开' : hitPao ? '炮胡' : undefined}
+                              badgeTone="red"
+                            />
+                            <span className={hit ? 'font-bold text-[#ffd26a]' : 'text-[#dcc8a8]'}>
+                              {tileLabel(tile)}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
+
+            {showCenterStamp && activeStamp && (() => {
+              const style = STAMP_THEME_STYLES[activeStamp.theme];
+              const actor = room.players[activeStamp.seat];
+              return (
+                <div
+                  key={activeStamp.id}
+                  role="status"
+                  className="th-animate-stamp flex flex-col items-center"
+                >
+                  <div
+                    className={`relative flex items-center gap-2 rounded-xl border-2 ${
+                      activeStamp.highImpact ? 'px-3.5 py-2' : 'px-3 py-1.5'
+                    } ${style.shell}`}
+                  >
+                    <span
+                      aria-hidden="true"
+                      className={`pointer-events-none absolute inset-[3px] rounded-[9px] border ${style.ring}`}
+                    />
+                    {actor && (
+                      <CatAvatar
+                        cat={actor.catConfig}
+                        paperStripCount={actor.paperStripCount}
+                        size={activeStamp.highImpact ? 26 : 22}
+                        highlight={activeStamp.highImpact}
+                      />
+                    )}
+                    <div className="relative z-10 flex flex-col items-start leading-none">
+                      <span
+                        className={`font-display font-black tracking-[0.1em] drop-shadow-[0_2px_4px_rgba(0,0,0,0.65)] ${style.text} ${
+                          activeStamp.highImpact ? 'text-2xl max-sm:text-xl' : 'text-xl max-sm:text-lg'
+                        }`}
+                      >
+                        {activeStamp.stamp}
+                      </span>
+                      <span className={`mt-0.5 max-w-28 truncate text-[10px] font-semibold ${style.sub}`}>
+                        {actor?.catConfig.name}
+                        {activeStamp.subtitle ? ` · ${activeStamp.subtitle}` : ''}
+                      </span>
+                    </div>
+                    {activeStamp.dice && (
+                      <div className="relative z-10 ml-0.5 flex items-center gap-1">
+                        <DiceFace value={activeStamp.dice[0]} size="sm" />
+                        <DiceFace value={activeStamp.dice[1]} size="sm" delayMs={70} />
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })()}
+
+            {showCenterDiscard && discard && (
+              <div
+                key={discard.id}
+                role="status"
+                className="th-panel th-animate-callout flex items-center justify-center gap-2 rounded-xl border border-[#e0be6d]/75 bg-[#160f09]/92 px-2.5 py-1.5 shadow-xl"
+              >
+                <CatAvatar
+                  cat={room.players[discard.seat].catConfig}
+                  paperStripCount={room.players[discard.seat].paperStripCount}
+                  size={22}
+                />
+                <div className="text-[11px] leading-tight">
+                  <div className="max-w-20 truncate font-bold text-[#e6c474]">
+                    {room.players[discard.seat].catConfig.name}
+                  </div>
+                  <div className="whitespace-nowrap font-semibold text-[#fff5e2]">
+                    {discard.dice
+                      ? `开骰 ${discard.dice.join('+')}`
+                      : `打出 ${tileLabel(discard.tile)}`}
+                  </div>
+                </div>
+                <div className="flex items-end gap-0.5">
+                  {discard.tiles.map((tile, i) => (
+                    <MahjongTile key={i} code={tile} size="sm" backStyle={tileBackStyle} />
+                  ))}
+                </div>
               </div>
-            </div>
-          );
-        })()}
+            )}
+          </div>
+        );
+      })()}
+
+      {/* ==================== 打架格挡 / 打架轮盘 / 嘲讽菜单 ==================== */}
+      <div className="pointer-events-none relative flex-1">
 
         {incomingFight && incomingFight.outcome === 'pending' && !focusMode && (
           <div className="th-panel th-animate-callout pointer-events-auto absolute left-1/2 top-1/3 z-30 -translate-x-1/2 rounded-xl border-2 border-[#e6c46d] px-5 py-3.5 text-center">
@@ -2041,7 +2163,7 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
                 <span>{nnAdviceLoading ? '算牌中…' : 'AI 一选'}</span>
               </button>
             )}
-            {room.phase === 'playing' && room.viewerRole === 'player' && (
+            {room.phase === 'playing' && room.viewerRole === 'player' && aiAssistAllowed && (
               <button
                 type="button"
                 disabled={tileRadarLoading}
@@ -2644,13 +2766,13 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
                 onClick={onToggleSkipChiPeng}
                 aria-pressed={skipChiPeng}
                 title="免吃碰：自动跳过吃牌与碰牌，胡牌与开杠仍保留手动确认（本局有效）"
-                className={`th-pill inline-flex min-h-[34px] items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap [@media(max-height:520px)]:px-1.5 [@media(max-height:520px)]:py-1 [@media(max-height:520px)]:text-[10px] ${
+                className={`th-pill inline-flex min-h-[34px] items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap max-sm:min-h-[30px] max-sm:gap-0.5 max-sm:px-1.5 max-sm:py-1 max-sm:text-[10px] [@media(max-height:520px)]:px-1.5 [@media(max-height:520px)]:py-1 [@media(max-height:520px)]:text-[10px] ${
                   skipChiPeng
                     ? 'border-[#7ec4a8]/80 bg-[#183b2e]/95 text-[#bef5dc]'
                     : 'text-[#dfd0b8] hover:border-[#dfc070]'
                 }`}
               >
-                <Ban className="h-3.5 w-3.5 shrink-0" />
+                <Ban className="h-3.5 w-3.5 shrink-0 max-sm:h-3 max-sm:w-3" />
                 <span>免吃碰</span>
               </button>
               <button
@@ -2658,13 +2780,13 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
                 onClick={onToggleManagedMode}
                 aria-pressed={managedMode}
                 title="托管：自动摸打且遇胡必胡，点击任意手牌立即取消"
-                className={`th-pill inline-flex min-h-[34px] items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap [@media(max-height:520px)]:px-1.5 [@media(max-height:520px)]:py-1 [@media(max-height:520px)]:text-[10px] ${
+                className={`th-pill inline-flex min-h-[34px] items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap max-sm:min-h-[30px] max-sm:gap-0.5 max-sm:px-1.5 max-sm:py-1 max-sm:text-[10px] [@media(max-height:520px)]:px-1.5 [@media(max-height:520px)]:py-1 [@media(max-height:520px)]:text-[10px] ${
                   managedMode
                     ? 'border-[#e6c46d]/85 bg-[#462a11]/95 text-[#ffe6a3]'
                     : 'text-[#dfd0b8] hover:border-[#dfc070]'
                 }`}
               >
-                <Bot className="h-3.5 w-3.5 shrink-0" />
+                <Bot className="h-3.5 w-3.5 shrink-0 max-sm:h-3 max-sm:w-3" />
                 <span>托管</span>
               </button>
               <button
@@ -2675,7 +2797,7 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
                 }}
                 aria-label="茶馆长沙话"
                 title="茶馆长沙话"
-                className="th-pill inline-flex min-h-[34px] items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-[#f3dfb6] hover:border-[#dfc070] whitespace-nowrap [@media(max-height:520px)]:px-2 [@media(max-height:520px)]:py-1 [@media(max-height:520px)]:text-[10px]"
+                className="th-pill inline-flex min-h-[34px] items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-[#f3dfb6] hover:border-[#dfc070] whitespace-nowrap max-sm:min-h-[30px] max-sm:min-w-[30px] max-sm:justify-center max-sm:px-1.5 max-sm:py-1 [@media(max-height:520px)]:px-2 [@media(max-height:520px)]:py-1 [@media(max-height:520px)]:text-[10px]"
               >
                 <Smile className="h-3.5 w-3.5 text-[#dfc070]" />
                 <span className="max-sm:hidden [@media(max-height:520px)]:hidden group-data-[virtual-landscape=true]/stage:hidden">长沙话</span>
