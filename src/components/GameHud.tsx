@@ -595,12 +595,9 @@ export const GameHud: React.FC<GameHudProps> = ({
     setNnAdviceLoading(true);
     setNnAdviceError(null);
     try {
-      const res = await api.getRoomAIAdvice(room.roomCode, false);
+      const res = await api.getRoomAIAdvice(room.roomCode);
       if (res.advice.turnId === reqTurnId) {
         setNnAdvice(res.advice);
-        if (res.advice.radar) {
-          setTileRadar(res.advice.radar);
-        }
       }
     } catch (err) {
       setNnAdviceError(err instanceof Error ? err.message : '获取 AI 一选失败');
@@ -1595,15 +1592,9 @@ export const GameHud: React.FC<GameHudProps> = ({
             </div>
           )}
 
-          {/* 神经网络 AI 一选 / MC 深度思考浮层（展示 Top-3 动作偏好、预期净分与模拟放铳率） */}
+          {/* 神经网络 AI 一选浮层（展示 Top-3 动作偏好与预期净分） */}
           {(activeNNAdvice || nnAdviceError) && (
-            <div
-              className={`pointer-events-auto mb-1 w-[min(calc(100vw-24px),392px)] rounded-xl border px-3 py-2 shadow-[0_8px_24px_rgba(0,0,0,0.55)] backdrop-blur-sm ${
-                activeNNAdvice?.mode === 'mc'
-                  ? 'border-[#f0c56e]/80 bg-[#1e150b]/95'
-                  : 'border-[#5ed8a5]/75 bg-[#0f241b]/94'
-              }`}
-            >
+            <div className="pointer-events-auto mb-1 w-[min(calc(100vw-24px),392px)] rounded-xl border border-[#5ed8a5]/75 bg-[#0f241b]/94 px-3 py-2 shadow-[0_8px_24px_rgba(0,0,0,0.55)] backdrop-blur-sm">
               {nnAdviceError ? (
                 <div className="flex items-center justify-between gap-2 text-[11px] text-[#ffb8ae]">
                   <span>{nnAdviceError}</span>
@@ -1622,32 +1613,15 @@ export const GameHud: React.FC<GameHudProps> = ({
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between gap-2 text-[11px]">
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <span
-                        className={`rounded px-1.5 py-0.5 text-[10px] font-black ${
-                          activeNNAdvice.mode === 'mc'
-                            ? 'bg-[#8f5b14] text-[#fff2cf]'
-                            : 'bg-[#1a6849] text-[#e6fff4]'
-                        }`}
-                      >
-                        {activeNNAdvice.mode === 'mc' ? 'MC 深度思考' : 'AI 一选'}
+                      <span className="rounded bg-[#1a6849] px-1.5 py-0.5 text-[10px] font-black text-[#e6fff4]">
+                        AI 一选
                       </span>
-                      <span
-                        className={`text-[10px] ${
-                          activeNNAdvice.mode === 'mc' ? 'text-[#e3c38a]' : 'text-[#98d8bd]'
-                        }`}
-                      >
+                      <span className="text-[10px] text-[#98d8bd]">
                         {activeNNAdvice.modelName}
                       </span>
                       {activeNNAdvice.candidates.length > 1 && (
-                        <span className="text-[10px] text-[#c8b296]">
-                          {activeNNAdvice.mode === 'mc' ? '候选内偏好' : 'AI 偏好'} %
-                        </span>
+                        <span className="text-[10px] text-[#c8b296]">AI 偏好 %</span>
                       )}
-                      {activeNNAdvice.mode === 'mc' && activeNNAdvice.simulations ? (
-                        <span className="font-num text-[10px] text-[#c7a976]">
-                          {activeNNAdvice.simulations} 局 · {activeNNAdvice.searchMs ?? 0}ms
-                        </span>
-                      ) : null}
                     </div>
                     <div className="flex items-center gap-2">
                       <span
@@ -1678,9 +1652,6 @@ export const GameHud: React.FC<GameHudProps> = ({
                   <div className="space-y-1">
                     {activeNNAdvice.candidates.map((cand, idx) => {
                       const isDiscard = cand.actionType === 'discard' && cand.tile !== undefined;
-                      const isMC = activeNNAdvice.mode === 'mc' && cand.mcValue !== undefined;
-                      const dealInPct = Math.round((cand.mcDealInRate ?? 0) * 100);
-                      const winPct = Math.round((cand.mcWinRate ?? 0) * 100);
                       return (
                         <button
                           key={cand.id}
@@ -1692,24 +1663,14 @@ export const GameHud: React.FC<GameHudProps> = ({
                           }}
                           className={`group flex w-full flex-col gap-1 rounded-lg border px-2 py-1 text-left transition-colors ${
                             idx === 0
-                              ? isMC
-                                ? 'border-[#f0c56e]/75 bg-[#38250e]/90 text-[#fff5dc]'
-                                : 'border-[#6ee7b7]/70 bg-[#153c2b]/90 text-[#ecfff6]'
-                              : isMC
-                                ? 'border-[#5c411d]/65 bg-[#24180b]/75 text-[#e6d2ae] hover:border-[#b5873e]'
-                                : 'border-[#2b5241]/60 bg-[#102b20]/70 text-[#c6e4d6] hover:border-[#4c8f73]'
+                              ? 'border-[#6ee7b7]/70 bg-[#153c2b]/90 text-[#ecfff6]'
+                              : 'border-[#2b5241]/60 bg-[#102b20]/70 text-[#c6e4d6] hover:border-[#4c8f73]'
                           }`}
                         >
                           <div className="flex w-full items-center gap-2">
                             <span
                               className={`font-num w-4 text-[10px] font-black ${
-                                idx === 0
-                                  ? isMC
-                                    ? 'text-[#ffd884]'
-                                    : 'text-[#8cf0c3]'
-                                  : isMC
-                                    ? 'text-[#b59462]'
-                                    : 'text-[#7ea996]'
+                                idx === 0 ? 'text-[#8cf0c3]' : 'text-[#7ea996]'
                               }`}
                             >
                               #{idx + 1}
@@ -1719,12 +1680,8 @@ export const GameHud: React.FC<GameHudProps> = ({
                               <div
                                 className={`h-full rounded-full ${
                                   idx === 0
-                                    ? isMC
-                                      ? 'bg-gradient-to-r from-[#d99b32] to-[#ffe19c]'
-                                      : 'bg-gradient-to-r from-[#34d399] to-[#a7f3d0]'
-                                    : isMC
-                                      ? 'bg-[#946b2f]'
-                                      : 'bg-[#4f8f75]'
+                                    ? 'bg-gradient-to-r from-[#34d399] to-[#a7f3d0]'
+                                    : 'bg-[#4f8f75]'
                                 }`}
                                 style={{ width: `${cand.prob * 100}%` }}
                               />
@@ -1735,24 +1692,6 @@ export const GameHud: React.FC<GameHudProps> = ({
                                 : formatPolicyPreference(cand.prob)}
                             </span>
                           </div>
-                          {isMC && (
-                            <div className="flex items-center justify-end gap-2 pl-6 font-num text-[10px]">
-                              <span
-                                className={
-                                  (cand.mcValue ?? 0) >= 0 ? 'text-[#8cf0c3]' : 'text-[#ff9c90]'
-                                }
-                              >
-                                推演 {(cand.mcValue ?? 0) >= 0 ? '+' : ''}
-                                {(cand.mcValue ?? 0).toFixed(1)} 分
-                              </span>
-                              {winPct > 0 && (
-                                <span className="text-[#8ef2c5]">胡 {winPct}%</span>
-                              )}
-                              {dealInPct > 0 && (
-                                <span className="font-bold text-[#ff8b7e]">铳 {dealInPct}%</span>
-                              )}
-                            </div>
-                          )}
                         </button>
                       );
                     })}

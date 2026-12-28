@@ -471,7 +471,7 @@ export async function createAppServer(options: AppServerOptions = {}) {
       return;
     }
     try {
-      const advice = await rm.getAIAdviceForUser(code, req.user!.id, false);
+      const advice = await rm.getAIAdviceForUser(code, req.user!.id);
       if (!advice) {
         res.status(404).json({ error: '当前不可请求 AI 一选（非本人行动回合或未加载模型）' });
         return;

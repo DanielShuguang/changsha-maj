@@ -20,14 +20,9 @@ import {
   createSeededRng,
   decideWithDifficulty,
   selectActionByDifficultySync,
-  selectGen41MCCandidates,
   type DifficultyPolicyLike,
   type DifficultyPredictionInput,
 } from './difficultyPolicy.ts';
-import {
-  runMonteCarloSearch,
-  shouldTriggerGen41MonteCarlo,
-} from './monteCarlo.ts';
 
 function makeMockView(
   legalIds: number[],
@@ -211,7 +206,7 @@ test('callBias 提升低档吃碰倾向，负 defBias 提升低档冲高危生�
   );
 });
 
-test('雀圣 MC 智能触发器、按跨世界均值择优与超时优雅回退', async () => {
+test('五档统一纯神经网极速决策：默认雀豪满血直出、旧编号向后兼容', async () => {
   const table = loadOrBuildSuitTable();
   const engine = new RuleAdapter(20261228, { dealerSeat: 0, kamoMode: true, birdCount: 2 }, table);
   while (!engine.isTerminal() && engine.getPublicState(engine.getDecisionSeat()).turnPhase !== 'discard') {
@@ -224,111 +219,28 @@ test('雀圣 MC 智能触发器、按跨世界均值择优与超时优雅回退'
   const discardIds = view.legalActionIds.filter((id) => id < ACTION_ID.an_gang);
   assert.ok(discardIds.length >= 3);
 
-  const lowDanger = new Float32Array(27).fill(0.02);
-  const highDanger = new Float32Array(27).fill(0.02);
-  highDanger[view.hand[0]] = 0.25;
-
-  // 1) 明显必打（prob > 0.95 且手牌最高 danger < 0.12 且非吃碰）跳过搜索
-  assert.equal(
-    shouldTriggerGen41MonteCarlo(
-      view,
-      [
-        { id: discardIds[0], prob: 0.97, logit: 5.0 },
-        { id: discardIds[1], prob: 0.03, logit: 1.5 },
-      ],
-      lowDanger,
-    ),
-    false,
-  );
-  // 2) 高危防守（手牌存在 danger >= 0.12）即便首选概率 > 0.95 也强制触发防守搜索
-  assert.equal(
-    shouldTriggerGen41MonteCarlo(
-      view,
-      [
-        { id: discardIds[0], prob: 0.96, logit: 5.0 },
-        { id: discardIds[1], prob: 0.04, logit: 1.8 },
-      ],
-      highDanger,
-    ),
-    true,
-  );
-  // 3) 策略分歧（prob < 0.88）触发搜索
-  assert.equal(
-    shouldTriggerGen41MonteCarlo(
-      view,
-      [
-        { id: discardIds[0], prob: 0.72, logit: 2.0 },
-        { id: discardIds[1], prob: 0.28, logit: 1.1 },
-      ],
-      lowDanger,
-    ),
-    true,
-  );
-
-  // 4) 严格先对多暗牌世界期望收益求加权平均，再选平均收益最高动作
-  const betterTile = discardIds[1] % 27;
   const logits = new Float32Array(ACTION_COUNT).fill(-1e9);
-  const actionQ = new Float32Array(ACTION_COUNT).fill(-2);
   logits[discardIds[0]] = 2.0;
   logits[discardIds[1]] = 1.6;
   logits[discardIds[2]] = 1.0;
-  actionQ[discardIds[0]] = 0.0;
-  actionQ[discardIds[1]] = 0.2;
-  actionQ[discardIds[2]] = -0.3;
-
-  const handEstimate = new Float32Array(81).fill(0.07);
-  const waitEstimate = new Float32Array(81).fill(0.01);
 
   const mockPolicy: DifficultyPolicyLike = {
     table,
     async predict(views) {
-      return views.map((v) => {
-        const lastMine = v.players[v.seatIndex].discards[v.players[v.seatIndex].discards.length - 1];
-        const val = lastMine === betterTile ? 5.5 : -1.5;
-        return {
-          id: discardIds[0],
-          action: decodeAction(v, v.legalActionIds[0] ?? 0),
-          value: val,
-          logits,
-          actionQ,
-          danger: highDanger,
-          handEstimate,
-          waitEstimate,
-        };
-      });
+      return views.map((v) => ({
+        id: discardIds[0],
+        action: decodeAction(v, discardIds[0]),
+        value: 0.5,
+        logits,
+      }));
     },
   };
 
-  const pred0 = (await mockPolicy.predict([view]))[0];
-  const mcCands = selectGen41MCCandidates(view, pred0, 4);
-  assert.ok(mcCands.length >= 2 && mcCands.length <= 4);
-
-  const mc = await runMonteCarloSearch(mockPolicy, view, table, mcCands, pred0.value, {
-    worlds: 8,
-    topK: 3,
-    selectionMode: 'expected_value',
-    priorWeight: 2,
-    defBias: 0.25,
-    danger: highDanger,
-    handEstimate,
-    waitEstimate,
-    actionQ,
-    includeRadar: false,
-    seed: 2026,
-  });
-  assert.equal(mc.used, true);
-  assert.equal(mc.bestId, discardIds[1], '跨世界平均期望收益更高的候选应被选为最优解');
-
-  // 5) 五档统一纯神经网极速决策：默认档位为雀豪（quehao）且不触发 MC，新增骚比版（saobi），旧编号 quesheng/auto 自动映射为 quehao
   assert.deepEqual(AI_DIFFICULTY_ORDER, ['chuxin', 'queshi', 'quejie', 'quehao', 'saobi']);
-  for (const id of AI_DIFFICULTY_ORDER) {
-    assert.equal(AI_DIFFICULTY_CONFIGS[id].enableMC, false);
-  }
+  assert.ok(AI_DIFFICULTY_CONFIGS.quehao.temp === 0 && AI_DIFFICULTY_CONFIGS.quehao.qGap === 0);
   const decision = await decideWithDifficulty(mockPolicy, view, DEFAULT_AI_DIFFICULTY, {
     seed: 2026,
-    table,
   });
-  assert.equal(decision.usedMC, false);
   assert.equal(decision.id, discardIds[0]);
   assert.equal(normalizeAIDifficulty('auto'), 'quehao');
   assert.equal(normalizeAIDifficulty('quesheng'), 'quehao');

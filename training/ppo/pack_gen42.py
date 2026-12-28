@@ -223,6 +223,259 @@ print("=== Gen 4.2 Hakugin 全闭环完成！终极回传包 (含即插即用 FP
 '''
 
 
+GEN42_UNLEASHED_3M_CELL = '''#@title Gen 4.2 Hakugin 目标B·路子1：300万局完全脱锚联盟自博弈（直启最强 4.2 best，支持多会话断连无缝续跑 + 每50万局自动热导出）
+from pathlib import Path
+import hashlib, math, os, shutil, subprocess, sys, tempfile, zipfile, torch
+
+# 1) 起点：留空自动锁定云盘战绩最高且健康的 Gen 4.2 best_ppo.pt（自动过滤旧坏包）；也可手动填写具体路径
+START_GEN42_ON_DRIVE = ""
+GEN51_TEACHER_ON_DRIVE = "/content/drive/MyDrive/changsha-maj/gen51-fusion-4efca908f6d7/step1_fusion/best_fusion.pt"
+GEN41_BASELINE_ON_DRIVE = ""
+TOTAL_DUP_GAMES = 3_000_000   # 300万复式局 = 2,930 轮 × 1,024 局（A100 约 9-10h；L4 约 18-19h，断连直接重跑本单元格自动续训！）
+RUN_DIR_NAME = "gen42-unleashed-3m"
+GEN42_BUNDLE_HASH = "@HASH@"
+
+if not torch.cuda.is_available():
+    raise RuntimeError("请选择 L4 / A100 GPU 运行时")
+_gpu_name = torch.cuda.get_device_name(0)
+_vram_gb = torch.cuda.get_device_properties(0).total_memory / (1024 ** 3)
+print(f"设备: {_gpu_name} ({_vram_gb:.1f} GB) | PyTorch: {torch.__version__}")
+
+_drive = Path("/content/drive/MyDrive")
+if not _drive.is_dir():
+    from google.colab import drive
+    drive.mount("/content/drive")
+
+_src_zip = _drive / "Gen4.2-Hakugin-Bundle.zip"
+if not _src_zip.is_file():
+    raise FileNotFoundError(f"请先将新版 Gen4.2-Hakugin-Bundle.zip 覆盖上传到云盘根目录: {_src_zip}")
+
+_work = Path("/content/gen42") / GEN42_BUNDLE_HASH[:12]
+_work.mkdir(parents=True, exist_ok=True)
+_local_zip = _work / _src_zip.name
+shutil.copyfile(_src_zip, _local_zip)
+_actual = hashlib.sha256(_local_zip.read_bytes()).hexdigest()
+if _actual != GEN42_BUNDLE_HASH:
+    raise ValueError(f"Gen4.2-Hakugin-Bundle.zip SHA-256 不匹配: got={_actual} expected={GEN42_BUNDLE_HASH}")
+with zipfile.ZipFile(_local_zip) as _zf:
+    _zf.extractall(_work)
+
+_root = _drive / "changsha-maj"
+_out = _root / RUN_DIR_NAME
+_wdir = _work / "weights"
+_wdir.mkdir(parents=True, exist_ok=True)
+
+def _gen42_health(meta: dict):
+    """过滤旧未抢救坏包（evalVs41<-0.5 或胡率<0.15），返回 (是否健康, 战绩分)。"""
+    if meta.get("smoke", False) or meta.get("arch") != "gen42" or "critic" not in meta:
+        return False, -99.0
+    ev = meta.get("evalVs41") or meta.get("holdoutVs41")
+    if isinstance(ev, dict) and "meanNet" in ev:
+        net = float(ev["meanNet"])
+        d1 = ev.get("d1", {})
+        d3 = ev.get("d3", {})
+        wr = 0.5 * (float(d1.get("winRate", 0.24)) + float(d3.get("winRate", 0.24)))
+        if net < -0.5 or wr < 0.15:
+            return False, net
+        return True, net
+    return True, 0.0
+
+# 1) 定位起点：最强的健康 Gen 4.2 best_ppo.pt（跳过本目录自身，防止循环引用）
+_start42_pt = _wdir / "gen42_start.pt"
+_chosen42 = Path(START_GEN42_ON_DRIVE) if (START_GEN42_ON_DRIVE.strip() and Path(START_GEN42_ON_DRIVE).is_file()) else None
+_all_g42 = []
+if _root.is_dir():
+    for _p in _root.rglob("best_ppo.pt"):
+        if RUN_DIR_NAME in str(_p):
+            continue
+        if "gen42" not in str(_p).lower() and "hakugin" not in str(_p).lower():
+            continue
+        try:
+            _m = torch.load(_p, map_location="cpu", weights_only=True)
+            _ok, _sc = _gen42_health(_m)
+            if _ok:
+                _all_g42.append((_sc, _p.stat().st_mtime, int(_m.get("update", 0)), _p))
+        except Exception:
+            pass
+    _all_g42.sort(key=lambda x: (x[0], x[1]), reverse=True)
+if _chosen42 is None:
+    if not _all_g42:
+        raise FileNotFoundError("未找到健康的 Gen 4.2 best_ppo.pt，请填写 START_GEN42_ON_DRIVE")
+    _sc0, _, _u0, _chosen42 = _all_g42[0]
+    print(f"自动命中云盘最强健康 Gen 4.2 起点 (eval={_sc0:+.4f}, u={_u0}): {_chosen42}")
+else:
+    print(f"加载指定 Gen 4.2 起点: {_chosen42}")
+shutil.copyfile(_chosen42, _start42_pt)
+
+# 2) 定位 Gen 5.1 (u106) 强敌与 Gen 4.1 (u574) 快攻基线
+_t51_pt = _wdir / "gen51_teacher.pt"
+_chosen51 = Path(GEN51_TEACHER_ON_DRIVE) if (GEN51_TEACHER_ON_DRIVE.strip() and Path(GEN51_TEACHER_ON_DRIVE).is_file()) else None
+if _chosen51 is None and _root.is_dir():
+    _c51 = []
+    for _p in list(_root.rglob("best_fusion.pt")) + list(_root.rglob("best_ppo.pt")):
+        _ps = str(_p.parent).lower()
+        if "gen4" in _ps or "hakugin" in _ps or "pureppo" in _ps:
+            continue
+        try:
+            _m = torch.load(_p, map_location="cpu", weights_only=True)
+            if not _m.get("smoke", False) and _m.get("arch") in ("gen51", "gen5"):
+                _c51.append((2 if _p.name == "best_fusion.pt" else 1, _p.stat().st_mtime, _p))
+        except Exception:
+            pass
+    if _c51:
+        _c51.sort(reverse=True)
+        _chosen51 = _c51[0][2]
+if _chosen51 is None:
+    raise FileNotFoundError("未找到 Gen 5.1 权重，请填写 GEN51_TEACHER_ON_DRIVE")
+print(f"锁定核心强敌 Gen 5.1: {_chosen51}")
+shutil.copyfile(_chosen51, _t51_pt)
+
+_g41_pt = _wdir / "gen41_base.pt"
+_chosen41 = Path(GEN41_BASELINE_ON_DRIVE) if GEN41_BASELINE_ON_DRIVE.strip() else None
+if _chosen41 is None and _root.is_dir():
+    _c41 = []
+    for _p in _root.rglob("best_ppo.pt"):
+        if "gen5" in str(_p.parent).lower() or "hakugin" in str(_p.parent).lower() or RUN_DIR_NAME in str(_p):
+            continue
+        try:
+            _m = torch.load(_p, map_location="cpu", weights_only=True)
+            if not _m.get("smoke", False) and _m.get("arch") in ("gen41", "v4"):
+                _c41.append((2 if _m.get("arch") == "gen41" else 1, int(_m.get("update", 0)), _p.stat().st_mtime, _p))
+        except Exception:
+            pass
+    if _c41:
+        _c41.sort(reverse=True)
+        _chosen41 = _c41[0][3]
+if _chosen41 is None:
+    raise FileNotFoundError("未找到 Gen 4.1 best_ppo.pt，请填写 GEN41_BASELINE_ON_DRIVE")
+print(f"锁定核心基线 Gen 4.1: {_chosen41}")
+shutil.copyfile(_chosen41, _g41_pt)
+
+# 3) 吸纳最多 4 个异风格/同代历史强敌入 24 席联盟池（防偏科与循环遗忘）
+_extra_paths = []
+_seen_dirs = {str(_chosen42.parent), str(_chosen51.parent), str(_chosen41.parent)}
+for _, _, _, _ep42 in _all_g42:
+    if str(_ep42.parent) in _seen_dirs:
+        continue
+    _seen_dirs.add(str(_ep42.parent))
+    _dst = _wdir / f"extra_{len(_extra_paths)}_{_ep42.name}"
+    shutil.copyfile(_ep42, _dst)
+    _extra_paths.append(str(_dst))
+    print(f"吸纳同代强敌 [{len(_extra_paths)}]: {_ep42}")
+    if len(_extra_paths) >= 2:
+        break
+if _root.is_dir():
+    _pool_cands = []
+    for _p in _root.rglob("best_ppo.pt"):
+        _ps = str(_p.parent).lower()
+        if any(bad in _ps for bad in ("hakugin", "gen4", "pureppo", RUN_DIR_NAME)) or str(_p.parent) in _seen_dirs:
+            continue
+        if any(tag in _ps for tag in ("dupppo", "a100", "speed-ft", "flagship")):
+            _pool_cands.append((_p.stat().st_mtime, _p))
+    _pool_cands.sort(reverse=True)
+    for _, _ep in _pool_cands:
+        if str(_ep.parent) in _seen_dirs:
+            continue
+        _seen_dirs.add(str(_ep.parent))
+        _dst = _wdir / f"extra_{len(_extra_paths)}_{_ep.name}"
+        shutil.copyfile(_ep, _dst)
+        _extra_paths.append(str(_dst))
+        print(f"吸纳异风格强敌 [{len(_extra_paths)}]: {_ep}")
+        if len(_extra_paths) >= 4:
+            break
+
+# 4) 依赖与查表准备
+_node_ver = subprocess.check_output(["node", "-v"], text=True).strip() if shutil.which("node") else "v0"
+if int(_node_ver[1:].split(".")[0]) < 24:
+    subprocess.run([sys.executable, "-m", "pip", "install", "-q", "nodejs-wheel>=24,<25"], check=True)
+try:
+    import onnx, onnxruntime  # noqa: F401
+except ImportError:
+    subprocess.run([sys.executable, "-m", "pip", "install", "-q", "onnx>=1.17", "onnxruntime>=1.20"], check=True)
+subprocess.run(["node", "scripts/nanikiru/table.ts"], cwd=_work, check=True)
+
+_env = os.environ.copy()
+_env["PYTHONPATH"] = f"{_work}/training/colab:{_work}/training/ppo"
+_workers = max(4, min(12 if _vram_gb >= 35 else 10, (os.cpu_count() or 8) - 2))
+_mb = 4096 if _vram_gb >= 35 else 2048
+_updates = math.ceil(TOTAL_DUP_GAMES / 1024)
+
+def _run(cmd):
+    with subprocess.Popen(
+        cmd, cwd=_work, env=_env,
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        text=True, encoding="utf-8", errors="replace", bufsize=1,
+    ) as _p:
+        for _line in _p.stdout:
+            print(_line, end="", flush=True)
+        if _p.wait():
+            raise subprocess.CalledProcessError(_p.returncode, cmd)
+
+print(f"=== 启动 Gen 4.2 300万局完全脱锚联盟自博弈 | 计划={_updates}轮({_updates*1024:,}复式局) | workers={_workers} batch={_mb} | 输出={_out} ===")
+
+# 0) 首次启动先跑 20 秒脱锚全链路冒烟（含双门禁/联盟池/脱锚跳过锚点），断连续训自动跳过
+if not (_out / "last_ppo.pt").is_file():
+    with tempfile.TemporaryDirectory(dir=_work) as _sm:
+        _run([
+            sys.executable, "-u", "training/ppo/gen42_train.py",
+            "--gen51", str(_t51_pt), "--gen41", str(_g41_pt),
+            "--stage0-from", str(_start42_pt),
+            "--extra-opps", ",".join(_extra_paths[:1]),
+            "--out", _sm + "/u3m",
+            "--oracle-keep-start", "0.0", "--oracle-anneal-frac", "0.0",
+            "--anchor-kl-max", "0.012", "--anchor-kl-min", "0.0", "--anchor-zero-frac", "0.34",
+            "--ent-coef-max", "0.004", "--ent-coef-min", "0.0005",
+            "--ent-target-low", "0.42", "--ent-target-high", "0.56",
+            "--pool-size", "24", "--league-every", "2", "--dual-gate", "--smoke",
+        ])
+else:
+    print(f"检测到 300 万局云盘断点 ({_out}/last_ppo.pt)，跳过冒烟无缝接力续训！")
+
+# 1) 正式 300 万局完全脱锚联盟自博弈（前 10% 轻锚 0.012->0，后 270 万局彻底脱锚 KL=0 + 自适应熵带 + 24席联盟池 + 双门禁防赢家诅咒 + 每51万局热导出）
+_cmd = [
+    sys.executable, "-u", "training/ppo/gen42_train.py",
+    "--gen51", str(_t51_pt),
+    "--gen41", str(_g41_pt),
+    "--stage0-from", str(_start42_pt),
+    "--extra-opps", ",".join(_extra_paths),
+    "--out", str(_out),
+    "--updates", str(_updates),
+    "--critic-warm", "2",
+    "--deals-per-update", "256",
+    "--dup-weight", "0.45",
+    "--oracle-keep-start", "0.0",
+    "--oracle-anneal-frac", "0.0",
+    "--epochs", "2",
+    "--batch", str(_mb),
+    "--effective-batch", "4096",
+    "--actor-lr", "1.8e-5",
+    "--critic-lr", "6.0e-5",
+    "--anchor-kl-max", "0.012",
+    "--anchor-kl-min", "0.0",
+    "--anchor-zero-frac", "0.10",
+    "--ent-coef-max", "0.004",
+    "--ent-coef-min", "0.0005",
+    "--ent-target-low", "0.42",
+    "--ent-target-high", "0.56",
+    "--max-step-kl", "0.010",
+    "--base-opp-floor", "0.25",
+    "--pool-size", "24",
+    "--league-every", "100",
+    "--eval-every", "50",
+    "--fast-deals", "128",
+    "--promote-deals", "384",
+    "--holdout-deals", "512",
+    "--dual-gate",
+    "--export-every", "500",
+    "--save-every", "10",
+    "--workers", str(_workers),
+    "--resume",
+]
+_run(_cmd)
+print("=== Gen 4.2 300万局脱锚冲顶完成！终极回传包:", _out / "Gen4.2-return.zip")
+'''
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--out', type=Path, default=Path('build/nanikiru/colab/gen42'))
@@ -277,8 +530,15 @@ def main():
     ast.parse(runner_code)
     runner_path = args.out / 'run_gen42_colab.py'
     runner_path.write_text(runner_code, encoding='utf8')
+
+    unleashed_code = GEN42_UNLEASHED_3M_CELL.replace('@HASH@', digest)
+    ast.parse(unleashed_code)
+    unleashed_path = args.out / 'run_gen42_unleashed_3m.py'
+    unleashed_path.write_text(unleashed_code, encoding='utf8')
+
     print(f'已生成 Gen 4.2 纯代码训练包: {target} ({target.stat().st_size:,} bytes, {len(uniq)} 文件) SHA-256={digest}')
-    print(f'已生成 Colab 一键冲顶脚本: {runner_path}')
+    print(f'已生成标准 Colab 脚本: {runner_path}')
+    print(f'已生成 300 万局脱锚联盟自博弈脚本: {unleashed_path}')
 
 
 if __name__ == '__main__':

@@ -20,7 +20,6 @@ import {
 import { loadPolicy, type ModelInfo } from '../inference/onnx.ts';
 import { loadNodePolicy, loadOrBuildSuitTable } from '../inference/nodePolicy.ts';
 import { buildWasmSimdKernelBytes, getWasmSimdKernel } from '../inference/wasmSimdKernel.ts';
-import { evaluateGen51SearchGate } from '../ai/monteCarlo.ts';
 import { decideWithDifficulty } from '../ai/difficultyPolicy.ts';
 import { computeDenoisedScoreDeltas, expectedBirdMultiplier } from '../../../scripts/nanikiru/ppoBridge.ts';
 
@@ -250,7 +249,7 @@ test('Wasm SIMD128 实跑现网 Gen 4.2 Hakugin FP16 ONNX 推理通过且输出�
   await handle.release();
 });
 
-test('Gen 5.1 十六头 ONNX 加载与元认知自适应搜索门控（开/关/动态世界数）校验通过', async () => {
+test('Gen 5.1 十六头 ONNX 加载与纯直觉满血直出校验通过', async () => {
   const game = new RuleAdapter(20260521, { birdCount: 2, kamoMode: false }, table);
   // 推进到普通自由出牌阶段
   while (!game.isTerminal()) {
@@ -259,49 +258,8 @@ test('Gen 5.1 十六头 ONNX 加载与元认知自适应搜索门控（开/关/�
     game.step(v.legalActions[0]);
   }
   const view = game.getPublicState(game.getDecisionSeat());
-  const cands = view.legalActionIds.slice(0, 3).map((id, i) => ({
-    id,
-    prob: i === 0 ? 0.55 : 0.22,
-    logit: i === 0 ? 1.2 : 0.3,
-  }));
 
-  // 无 searchGain 字段（旧模型）返回 null 回退启发式
-  assert.equal(evaluateGen51SearchGate(view, cands, {}), null);
-
-  // 搜索收益为负或极低 -> 果断关闭搜索
-  assert.deepEqual(
-    evaluateGen51SearchGate(view, cands, { searchGain: -0.25, searchFlipProb: 0.4, thinkBudget: 0.9 }),
-    { trigger: false, worlds: 0, budgetMs: 0 },
-  );
-  // 改选概率极低 -> 无需浪费算力
-  assert.deepEqual(
-    evaluateGen51SearchGate(view, cands, { searchGain: 0.4, searchFlipProb: 0.05, thinkBudget: 0.8 }),
-    { trigger: false, worlds: 0, budgetMs: 0 },
-  );
-  // 明显正收益 -> 按 thinkBudget 动态分配 16 / 20 / 24 信念世界，并区分有无神经对手的时间预算
-  assert.deepEqual(
-    evaluateGen51SearchGate(view, cands, { searchGain: 0.15, searchFlipProb: 0.3, thinkBudget: 0.25 }),
-    { trigger: true, worlds: 16, budgetMs: 420 },
-  );
-  assert.deepEqual(
-    evaluateGen51SearchGate(view, cands, { searchGain: 0.45, searchFlipProb: 0.5, thinkBudget: 0.55 }),
-    { trigger: true, worlds: 20, budgetMs: 560 },
-  );
-  assert.deepEqual(
-    evaluateGen51SearchGate(view, cands, { searchGain: 1.2, searchFlipProb: 0.75, thinkBudget: 0.88 }),
-    { trigger: true, worlds: 24, budgetMs: 720 },
-  );
-  assert.deepEqual(
-    evaluateGen51SearchGate(view, cands, {
-      searchGain: 1.2,
-      searchFlipProb: 0.75,
-      thinkBudget: 0.88,
-      hasNeuralOpponent: true,
-    }),
-    { trigger: true, worlds: 24, budgetMs: 1800 },
-  );
-
-  // 端到端校验 onnx.ts (arch='gen51') 16 输出与 decideWithDifficulty 自动关搜索
+  // 端到端校验 onnx.ts (arch='gen51') 16 输出与 decideWithDifficulty 纯直觉直出
   const bytes = new Uint8Array([5, 1, 5, 1]);
   const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
   const sha256 = Array.from(hash, (b) => b.toString(16).padStart(2, '0')).join('');
@@ -371,93 +329,8 @@ test('Gen 5.1 十六头 ONNX 加载与元认知自适应搜索门控（开/关/�
   assert.ok(Math.abs((pred.searchFlipProb ?? 0) - 0.4) < 1e-6);
   assert.equal(pred.thinkBudget, 0);
 
-  // 即使 enableMC=true 且 danger=0.2、logits 很接近，Gen 5.1 预测 searchGain=-0.15 也应自动关闭搜索！
-  const res = await decideWithDifficulty({ ...policy, table }, view, 'quehao', { enableMC: true, table });
-  assert.equal(res.usedMC, false, 'searchGain < 0 时 Gen 5.1 应自动关闭在线搜索');
+  // 线上已移除 MC 搜索，decideWithDifficulty 直接按满血纯直觉输出一选
+  const res = await decideWithDifficulty({ ...policy, table }, view, 'quehao');
+  assert.equal(res.id, pred.id);
   await policy.release();
-
-  // 验证 Gen 5.1 自主开启蒙特卡洛（无需外部传 enableMC=true）：满血档 quehao 自主触发 20 世界，低档位与显式 false 保持关闭
-  let autoMetaGain = 0.55;
-  let autoMetaFlip = 0.65;
-  let autoMetaBudget = 0.55;
-  let lazyOppLoaded = 0;
-  const autoPolicy = {
-    table,
-    async predict(views: typeof view[]) {
-      return views.map((v) => {
-        const logits = new Float32Array(ACTION_COUNT).fill(-1e9);
-        const actionQ = new Float32Array(ACTION_COUNT).fill(0);
-        for (const id of v.legalActionIds) logits[id] = 0.2;
-        if (v.legalActionIds.length > 0) logits[v.legalActionIds[0]] = 0.5;
-        return {
-          id: v.legalActionIds[0] ?? 0,
-          action: v.legalActions[0] ?? { seat: v.seatIndex, type: 'pass' as const },
-          value: 0.2,
-          logits,
-          actionQ,
-          danger: new Float32Array(27).fill(0.05),
-          handEstimate: new Float32Array(81).fill(0.07),
-          waitEstimate: new Float32Array(81).fill(0.02),
-          oppTenpai: new Float32Array(3).fill(0.2),
-          oppThreat: new Float32Array(3).fill(0.2),
-          worldWeights: new Float32Array([0.4, 0.3, 0.15, 0.15]),
-          worldQ: new Float32Array(4 * ACTION_COUNT).fill(0.1),
-          searchGain: autoMetaGain,
-          searchFlipProb: autoMetaFlip,
-          thinkBudget: autoMetaBudget,
-        };
-      });
-    },
-  };
-  const mockOppPolicy = {
-    async predict(views: typeof view[]) {
-      return views.map((v) => ({ id: v.legalActionIds[0] ?? 0, value: 0 }));
-    },
-  };
-  const lazyOpp = async () => {
-    lazyOppLoaded++;
-    return mockOppPolicy;
-  };
-
-  // 1) 未传 enableMC（默认 auto）：quehao 自主开启 20 世界 MC 并按需加载神经对手
-  const autoRes = await decideWithDifficulty(autoPolicy, view, 'quehao', {
-    table,
-    seed: 5151,
-    opponentPolicy: lazyOpp,
-  });
-  assert.equal(autoRes.usedMC, true, 'Gen 5.1 在 quehao 满血档应自主开启蒙特卡洛');
-  assert.ok((autoRes.mcResult?.simulations ?? 0) >= 40, 'thinkBudget=0.55 应展开 20 个信念世界');
-  assert.equal(lazyOppLoaded, 1);
-
-  // 2) 低中档位（queshi / quejie）即使使用 Gen 5.1 也不触发 MC，保持难度分层与极速
-  const midRes = await decideWithDifficulty(autoPolicy, view, 'quejie', {
-    table,
-    seed: 5151,
-    opponentPolicy: lazyOpp,
-  });
-  assert.equal(midRes.usedMC, false, '非满血档位不应自主开启 MC');
-  assert.equal(lazyOppLoaded, 1, '未触发 MC 时不得调用对手懒加载器');
-
-  // 3) 显式 enableMC=false 仍可硬关闭搜索（便于纯直觉评测）
-  const offRes = await decideWithDifficulty(autoPolicy, view, 'quehao', {
-    enableMC: false,
-    table,
-    seed: 5151,
-    opponentPolicy: lazyOpp,
-  });
-  assert.equal(offRes.usedMC, false, '显式 enableMC=false 必须关闭 MC');
-  assert.equal(lazyOppLoaded, 1);
-
-  // 4) 当 Gen 5.1 判断 searchGain 偏低时，auto 模式下自主关搜索且不加载对手
-  autoMetaGain = 0.01;
-  autoMetaFlip = 0.05;
-  autoMetaBudget = 0.0;
-  const skipRes = await decideWithDifficulty(autoPolicy, view, 'quehao', {
-    enableMC: 'auto',
-    table,
-    seed: 5151,
-    opponentPolicy: lazyOpp,
-  });
-  assert.equal(skipRes.usedMC, false, 'searchGain<=0.06 时 Gen 5.1 应自主跳过搜索');
-  assert.equal(lazyOppLoaded, 1);
 });

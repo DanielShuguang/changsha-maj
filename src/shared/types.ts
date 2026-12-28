@@ -426,9 +426,6 @@ export interface AIActionCandidate {
   isTing?: boolean;
   prob: number;
   logit: number;
-  mcValue?: number;
-  mcDealInRate?: number;
-  mcWinRate?: number;
 }
 
 export interface OpponentRadarWait {
@@ -474,10 +471,6 @@ export interface AIAdviceResult {
   modelName: string;
   expectedValue: number;
   candidates: AIActionCandidate[];
-  mode?: 'fast' | 'mc';
-  simulations?: number;
-  searchMs?: number;
-  radar?: TileReadingRadar;
 }
 
 export type AIDecisionRating = 'match' | 'good' | 'inaccuracy' | 'blunder';

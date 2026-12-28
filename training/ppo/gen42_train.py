@@ -64,6 +64,40 @@ def _actor_state_cpu(net: Gen42Hakugin) -> dict:
     return {k: v.detach().cpu().clone() for k, v in net.state_dict().items()}
 
 
+def _compact_state_cpu(sd: dict) -> dict:
+    """将 PFSP 历史对手池权重转为 FP16 存储，内存与云盘体积减半且加载时自动还原。"""
+    return {
+        k: (v.detach().cpu().half() if torch.is_floating_point(v) else v.detach().cpu().clone())
+        for k, v in sd.items()
+    }
+
+
+class LeaguePFSPPool(PFSPPool):
+    """支持核心强敌永久锁定 (pinned) + FP16 紧凑存储的联盟对手池，防止 300 万局周期性遗忘。"""
+
+    def add(self, name: str, kind: str, state_dict_cpu: dict, pinned: bool = False):
+        compact = _compact_state_cpu(state_dict_cpu)
+        for e in self.entries:
+            if e['name'] == name:
+                e['state_cpu'] = compact
+                e['pinned'] = bool(e.get('pinned') or pinned)
+                return
+        self.entries.append(dict(
+            name=name,
+            kind=kind,
+            state_cpu=compact,
+            ema_net=0.0,
+            games=0,
+            pinned=bool(pinned),
+        ))
+        while len(self.entries) > self.max_size:
+            evictable = [i for i in range(1, len(self.entries) - 1) if not self.entries[i].get('pinned')]
+            if not evictable:
+                break
+            drop_idx = max(evictable, key=lambda i: self.entries[i]['ema_net'])
+            self.entries.pop(drop_idx)
+
+
 @torch.no_grad()
 def forward_any_v6(
     net,
@@ -427,7 +461,7 @@ def rollout_duplicate_guiding_v42(
     deal_scores = np.zeros((num_deals, 4, 4), dtype=np.float32)
     deal_done = np.zeros((num_deals, 4), dtype=bool)
     obs_chunks, mask_chunks, oracle_chunks, keep_chunks = [], [], [], []
-    risk_chunks, threat_chunks, logp_chunks, act_chunks = [], [], [], []
+    risk_chunks, threat_chunks, post_chunks, logp_chunks, act_chunks = [], [], [], [], []
     use_guiding_now = oracle_keep_prob > 0.0
 
     next_sid = 0
@@ -477,6 +511,7 @@ def rollout_duplicate_guiding_v42(
             lbl0 = lbl_np[role0]
             risk_chunks.append(lbl0[:, 1:28])
             threat_chunks.append(lbl0[:, 55:58])
+            post_chunks.append(lbl0[:, 0])
             logp_chunks.append(log_np[role0])
             act_chunks.append(actions[role0].astype(np.int64))
 
@@ -584,6 +619,7 @@ def rollout_duplicate_guiding_v42(
         oracle_keep=keep_t,
         risk=torch.from_numpy(np.concatenate(risk_chunks, axis=0).astype(np.float32, copy=False)).to(device),
         opp_threat=torch.from_numpy(np.concatenate(threat_chunks, axis=0).astype(np.float32, copy=False)).to(device),
+        post=torch.from_numpy(np.concatenate(post_chunks, axis=0).astype(np.float32, copy=False)).to(device),
         logp=torch.from_numpy(np.concatenate(logp_chunks, axis=0).astype(np.float32, copy=False)).to(device),
         action=torch.from_numpy(np.concatenate(act_chunks, axis=0)).to(device),
         opp=torch.from_numpy(opp_np).to(device),
@@ -650,11 +686,19 @@ def main():
     parser.add_argument('--critic-lr', type=float, default=8.0e-5)
     parser.add_argument('--anchor-kl-max', type=float, default=0.032)
     parser.add_argument('--anchor-kl-min', type=float, default=0.018)
+    parser.add_argument('--anchor-zero-frac', type=float, default=1.0, help='锚点 KL 在前 frac 轮线性退火到 anchor-kl-min，之后完全脱锚')
     parser.add_argument('--ent-coef-max', type=float, default=0.005)
     parser.add_argument('--ent-coef-min', type=float, default=0.0025)
+    parser.add_argument('--ent-target-low', type=float, default=0.0, help='>0 启用平滑自适应熵带下界（如 0.42），防止 300 万局脱锚熵塌缩')
+    parser.add_argument('--ent-target-high', type=float, default=0.0, help='>0 启用平滑自适应熵带上界（如 0.56），防止脱锚熵发散')
     parser.add_argument('--logit-pen-coef', type=float, default=6.0e-4)
     parser.add_argument('--max-step-kl', type=float, default=0.012)
     parser.add_argument('--base-opp-floor', type=float, default=0.35)
+    parser.add_argument('--pool-size', type=int, default=14, help='PFSP 联盟强敌池最大容量')
+    parser.add_argument('--league-every', type=int, default=0, help='>0 每 N 轮强制入池一个历史快照，防止长跑石头剪刀布循环遗忘')
+    parser.add_argument('--dual-gate', action='store_true', help='启用双门禁防赢家诅咒：固定384种子刷新后加跑256全新未见种子复核')
+    parser.add_argument('--export-every', type=int, default=0, help='>0 每 N 轮自动保存里程碑并导出一次可用 Gen4.2-return.zip')
+    parser.add_argument('--save-every', type=int, default=2, help='每隔多少轮写一次断点 last_ppo.pt')
     parser.add_argument('--eval-every', type=int, default=25)
     parser.add_argument('--fast-deals', type=int, default=128)
     parser.add_argument('--promote-deals', type=int, default=384)
@@ -680,6 +724,8 @@ def main():
         args.fast_deals = 2
         args.promote_deals = 2
         args.holdout_deals = 2
+        args.export_every = 0
+        args.save_every = 2
         args.workers = 2
 
     device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
@@ -712,6 +758,7 @@ def main():
     stage0_path = out / 'stage0_best.pt'
     last_path = out / 'last_ppo.pt'
     best_path = out / 'best_ppo.pt'
+    pool_path = out / 'pfsp_pool.pt'
 
     use_amp = device.type == 'cuda'
     amp_dtype = torch.bfloat16 if (use_amp and torch.cuda.is_bf16_supported()) else torch.float16
@@ -835,13 +882,13 @@ def main():
             use_cuda=(device.type == 'cuda'),
         )
 
-        # 多风格强敌池：Gen 4.1 (极速快攻) + Gen 5.1 u106 (高熵融合) + Gen 4.2 Stage 0 + 额外异风格老 Gen 5
-        pfsp = PFSPPool(max_size=14)
-        pfsp.add(base_tag, base_kind, base_state['model'])
+        # 多风格联盟强敌池：永久锁定 Gen 4.1 + Gen 5.1 u106 + Gen 4.2 起点，额外吸纳异风格老将，永不淘汰核心强敌
+        pfsp = LeaguePFSPPool(max_size=args.pool_size)
+        pfsp.add(base_tag, base_kind, base_state['model'], pinned=True)
         pfsp.entries[-1]['isBase'] = True
-        pfsp.add(f'teacher-{t51_tag}', 'v5', t51_trunk)
+        pfsp.add(f'teacher-{t51_tag}', 'v5', t51_trunk, pinned=True)
         pfsp.entries[-1]['isTeacher51'] = True
-        pfsp.add('gen42-stage0', 'v6', _actor_state_cpu(actor))
+        pfsp.add('gen42-start', 'v6', _actor_state_cpu(actor), pinned=True)
         del base_state
 
         extra_loaded = []
@@ -858,6 +905,10 @@ def main():
                     tag = f'style-{ep.parent.name[:14]}-u{upd}'
                     pfsp.add(tag, 'v5', sd)
                     extra_loaded.append(tag)
+                elif arch == 'gen42':
+                    tag = f'peer42-{ep.parent.name[:14]}-u{upd}'
+                    pfsp.add(tag, 'v6', st['model'])
+                    extra_loaded.append(tag)
             except Exception as exc:
                 print(f'[提示] 跳过异风格对手 {ep}: {exc}', flush=True)
 
@@ -865,22 +916,30 @@ def main():
         record = -float('inf')
         init_win_rate = 0.0
         history = []
+        adaptive_ent = args.ent_coef_max
+        pool_dirty = True
 
         if args.resume and last_path.is_file():
             ckpt = torch.load(last_path, map_location='cpu', weights_only=False)
             actor.load_state_dict(ckpt['model'])
             critic.load_state_dict(ckpt['critic'])
-            anchor.load_state_dict(ckpt['anchor'])
+            if ckpt.get('anchor') is not None:
+                anchor.load_state_dict(ckpt['anchor'])
             optim.load_state_dict(ckpt['optim'])
             start_u = int(ckpt.get('nextStep', 0))
             record = float(ckpt.get('record', -float('inf')))
             init_win_rate = float(ckpt.get('initWinRate', 0.0))
+            adaptive_ent = float(ckpt.get('adaptiveEnt', args.ent_coef_max))
             history = list(ckpt.get('history', []))
-            if ckpt.get('pfspPool'):
+            if pool_path.is_file():
+                pfsp.entries = torch.load(pool_path, map_location='cpu', weights_only=False)
+                pool_dirty = False
+            elif ckpt.get('pfspPool'):
                 pfsp.entries = ckpt['pfspPool']
+                pool_dirty = True
             print(
                 f"=== 已从断点恢复 Gen 4.2 复式 PPO: step={start_u}/{args.critic_warm + args.updates} | "
-                f"当前最佳={record:+.4f} (胡率底线={max(0.0, init_win_rate - 0.012):.3f}) ===",
+                f"当前最佳={record:+.4f} (胡率底线={max(0.0, init_win_rate - 0.012):.3f} | 池={len(pfsp.entries)} | ent={adaptive_ent:.4f}) ===",
                 flush=True,
             )
 
@@ -926,8 +985,17 @@ def main():
             use_guiding = keep_prob > 0.0
 
             temp = 1.00 + 0.06 * decay
-            anchor_kl_coef = args.anchor_kl_min + (args.anchor_kl_max - args.anchor_kl_min) * decay
-            ent_coef = args.ent_coef_min + (args.ent_coef_max - args.ent_coef_min) * decay
+            if args.anchor_zero_frac < 1.0:
+                if args.anchor_zero_frac <= 0.0 or ratio >= args.anchor_zero_frac:
+                    anchor_kl_coef = args.anchor_kl_min
+                else:
+                    a_prog = 1.0 - (ratio / args.anchor_zero_frac)
+                    anchor_kl_coef = args.anchor_kl_min + (args.anchor_kl_max - args.anchor_kl_min) * a_prog
+            else:
+                anchor_kl_coef = args.anchor_kl_min + (args.anchor_kl_max - args.anchor_kl_min) * decay
+
+            use_ent_band = (args.ent_target_low > 0.0 and args.ent_target_high > args.ent_target_low)
+            ent_coef = adaptive_ent if use_ent_band else (args.ent_coef_min + (args.ent_coef_max - args.ent_coef_min) * decay)
 
             optim.param_groups[0]['lr'] = (args.actor_lr * actor_ramp) * decay_mul
             optim.param_groups[1]['lr'] = (args.actor_lr * args.ora_lr_mult * actor_ramp * decay_mul) if use_guiding else 0.0
@@ -948,7 +1016,7 @@ def main():
             pfsp.update_result(opp_entry['name'], blind_opp_score if math.isfinite(blind_opp_score) else opp_net_score)
 
             size = len(data['obs'])
-            if not warm:
+            if (not warm) and anchor_kl_coef > 0.0:
                 anchor.eval()
                 ref_l = []
                 with torch.no_grad():
@@ -1018,6 +1086,13 @@ def main():
 
             denom = max(1, seen)
             ora_norm = float(actor.stem_ora.weight.detach().norm().item())
+            disc_h_val = round(disc_h_s / max(1.0, disc_n), 3)
+            call_h_val = round(call_h_s / max(1.0, call_n), 3)
+            if (not warm) and use_ent_band:
+                if disc_h_val < args.ent_target_low:
+                    adaptive_ent = min(0.012, adaptive_ent * 1.04)
+                elif disc_h_val > args.ent_target_high:
+                    adaptive_ent = max(args.ent_coef_min, adaptive_ent * 0.96)
             rec = dict(
                 step=i + 1,
                 warm=warm,
@@ -1025,6 +1100,8 @@ def main():
                 opp=opp_entry['name'],
                 oracleKeep=round(keep_prob, 3),
                 oraNorm=round(ora_norm, 3),
+                ancCoef=round(anchor_kl_coef, 5),
+                entCoef=round(ent_coef, 5),
                 dupOppNet=round(opp_net_score, 3),
                 blindOppNet=round(blind_opp_score, 3) if math.isfinite(blind_opp_score) else None,
                 policy=round(acc['policy'] / denom, 5),
@@ -1034,8 +1111,8 @@ def main():
                 ancKL=round(acc['kl'] / denom, 5),
                 stepKL=round(acc['step_kl'] / denom, 5),
                 clip=round(acc['clip'] / denom, 4),
-                discH=round(disc_h_s / max(1.0, disc_n), 3),
-                callH=round(call_h_s / max(1.0, call_n), 3),
+                discH=disc_h_val,
+                callH=call_h_val,
                 optSteps=steps_done,
                 klStop=stopped,
                 rollSec=round(roll_sec, 1),
@@ -1044,12 +1121,19 @@ def main():
             )
             tag_str = f"Critic预热 {i+1}/{args.critic_warm}" if warm else f"G4.2复式PPO {(ppo_idx+1)*games_per_u:,}/{args.updates*games_per_u:,}局"
             b_str = f"盲={blind_opp_score:+.2f}" if math.isfinite(blind_opp_score) else "盲=--"
+            anc_str = f"anc={anchor_kl_coef:.4f}(KL={rec['ancKL']:.4f})" if anchor_kl_coef > 0.0 else "脱锚(KL=0)"
             print(
                 f"{tag_str} | 对手 {opp_entry['name']} (总={opp_net_score:+.2f} {b_str}) | 暗牌={keep_prob:.0%}(‖ora‖={ora_norm:.2f}) | "
                 f"{rec['sec']}s(r={rec['rollSec']} p={rec['ppoSec']}) | pol={rec['policy']:+.4f} vf={rec['vf']:.3f} pubV={rec['pubVal']:.3f} | "
-                f"ancKL={rec['ancKL']:.4f} sKL={rec['stepKL']:.4f} | 熵={rec['discH']:.3f}/{rec['callH']:.3f} st={steps_done}",
+                f"{anc_str} sKL={rec['stepKL']:.4f} | 熵={rec['discH']:.3f}/{rec['callH']:.3f}(e={ent_coef:.4f}) st={steps_done}",
                 flush=True,
             )
+
+            # 联盟定期无条件入池快照：每 league_every 轮把当前自身加入 PFSP 强敌池，彻底防止 300 万局石头剪刀布循环遗忘
+            if (not warm) and args.league_every > 0 and ((ppo_idx + 1) % args.league_every == 0):
+                pfsp.add(f'gen42-lg-u{ppo_idx + 1}', 'v6', _actor_state_cpu(actor))
+                pool_dirty = True
+                print(f">>> 联盟周期快照入池: gen42-lg-u{ppo_idx + 1} (当前强敌池规模={len(pfsp.entries)}/{args.pool_size})", flush=True)
 
             need_eval = (not warm) and (((ppo_idx + 1) % args.eval_every == 0) or (i + 1 == total_steps))
             if need_eval:
@@ -1065,7 +1149,20 @@ def main():
                         f"=== 晋级纯盲打复核 ({args.promote_deals} 种子, 均胡率 {avg_wr:.4f}/{init_win_rate:.4f}) vs {base_tag}: {prom_ev} ===",
                         flush=True,
                     )
-                    if prom_ev['meanNet'] > record and wr_ok:
+                    fresh_ok = True
+                    fresh_ev = None
+                    if prom_ev['meanNet'] > record and wr_ok and args.dual_gate and not args.smoke:
+                        fresh_deals = max(64, args.promote_deals * 2 // 3)
+                        fresh_seed = 860000000 + (ppo_idx + 1) * 500
+                        fresh_ev = paired_mirror_eval_v6(env, actor, base_net, base_kind, device, fresh_deals, fresh_seed)
+                        rec['freshGateEval'] = fresh_ev
+                        fresh_floor = max(-0.02, record - 0.14)
+                        fresh_ok = float(fresh_ev['meanNet']) >= fresh_floor
+                        print(
+                            f"=== 防赢家诅咒二道门禁 ({fresh_deals} 全新种子 seed={fresh_seed}, 底线 {fresh_floor:+.4f}): {fresh_ev} ===",
+                            flush=True,
+                        )
+                    if prom_ev['meanNet'] > record and wr_ok and fresh_ok:
                         record = float(prom_ev['meanNet'])
                         save_atomic(
                             best_path,
@@ -1077,28 +1174,54 @@ def main():
                                 teacherName=t51_tag,
                                 smoke=args.smoke,
                                 evalVs41=prom_ev,
+                                freshGateEval=fresh_ev,
                                 entropy=dict(discH=rec['discH'], callH=rec['callH']),
                             ),
                         )
                         pfsp.add(f'gen42-u{ppo_idx + 1}', 'v6', _actor_state_cpu(actor))
+                        pool_dirty = True
                         print(f">>> 晋级刷新 Gen 4.2 最佳盲打权重 (meanNet={record:+.4f}, 均胡率={avg_wr:.4f}, 熵={rec['discH']:.3f}/{rec['callH']:.3f}): {best_path}", flush=True)
                     elif prom_ev['meanNet'] > record and not wr_ok:
                         print(f">>> 拦截缩龟假新高：均胡率 {avg_wr:.4f} 跌破护栏 {init_win_rate - 0.012:.4f}，拒绝覆盖！", flush=True)
+                    elif prom_ev['meanNet'] > record and not fresh_ok:
+                        print(f">>> 拦截赢家诅咒假尖峰：全新种子未过二道门禁，保留稳健最佳权重！", flush=True)
+
+            # 定期里程碑备份与热导出：每 export_every 轮（如 500 轮=51万局）产出一份立即可下载测试的 Gen4.2-return.zip
+            if (not warm) and args.export_every > 0 and ((ppo_idx + 1) % args.export_every == 0) and (i + 1 < total_steps):
+                ms_dir = out / f'milestone_u{ppo_idx + 1}'
+                ms_dir.mkdir(parents=True, exist_ok=True)
+                save_atomic(
+                    ms_dir / 'last_milestone.pt',
+                    dict(
+                        arch='gen42',
+                        model=_actor_state_cpu(actor),
+                        critic={k: v.detach().cpu() for k, v in critic.state_dict().items()},
+                        update=ppo_idx + 1,
+                        teacherName=t51_tag,
+                        smoke=args.smoke,
+                        entropy=dict(discH=rec['discH'], callH=rec['callH']),
+                    ),
+                )
+                print(f"=== 里程碑热导出 (第 {ppo_idx + 1} 轮 = {(ppo_idx + 1) * games_per_u:,} 局) -> {ms_dir} ===", flush=True)
+                export_best_v42(best_path, ms_dir, env, ROOT)
 
             history.append(rec)
-            if (i + 1) % 2 == 0 or (i + 1 == total_steps):
+            if pool_dirty:
+                save_atomic(pool_path, pfsp.entries)
+                pool_dirty = False
+            if (i + 1) % max(1, args.save_every) == 0 or (i + 1 == total_steps):
                 save_atomic(
                     last_path,
                     dict(
                         arch='gen42',
                         model=_actor_state_cpu(actor),
                         critic={k: v.detach().cpu() for k, v in critic.state_dict().items()},
-                        anchor=_actor_state_cpu(anchor),
+                        anchor=_actor_state_cpu(anchor) if anchor_kl_coef > 0.0 else None,
                         optim=optim.state_dict(),
-                        pfspPool=pfsp.entries,
                         nextStep=i + 1,
                         record=record,
                         initWinRate=init_win_rate,
+                        adaptiveEnt=adaptive_ent,
                         history=history,
                     ),
                 )

@@ -6,15 +6,6 @@ import type { AIDifficultyId } from '../../shared/types.ts';
 import { ACTION_COUNT, ACTION_ID, decodeAction, type Action } from '../engine/RuleAdapter.ts';
 import type { PlayerView } from '../features/encoder.ts';
 import type { SuitTable } from '../lookup/suitTable.ts';
-import {
-  evaluateGen51SearchGate,
-  runMonteCarloSearch,
-  shouldTriggerGen41MonteCarlo,
-  shouldTriggerGen50MonteCarlo,
-  type MonteCarloCandidateInput,
-  type MonteCarloSearchResult,
-  type SearchPolicyLike,
-} from './monteCarlo.ts';
 
 export interface DifficultyPredictionInput {
   id: number;
@@ -36,7 +27,7 @@ export interface DifficultyPredictionInput {
   thinkBudget?: number;
 }
 
-export interface DifficultyPolicyLike extends SearchPolicyLike {
+export interface DifficultyPolicyLike {
   readonly table?: SuitTable;
   predict(views: PlayerView[]): Promise<DifficultyPredictionInput[]>;
 }
@@ -45,31 +36,16 @@ export interface DifficultyDecisionResult {
   id: number;
   action: Action;
   value: number;
-  usedMC: boolean;
-  mcResult?: MonteCarloSearchResult;
   pred: DifficultyPredictionInput;
 }
 
 export interface DifficultyDecisionOptions {
   /** 可选复现随机源（返回 [0, 1)）。 */
   rng?: () => number;
-  /** 可选随机种子（未传 rng 时自动生成可复现 Mulberry32 RNG，并用于 MC 采样）。 */
+  /** 可选随机种子（未传 rng 时自动生成可复现 Mulberry32 RNG）。 */
   seed?: number;
-  /**
-   * 控制是否启用 MC 搜索：
-   * - `true`：允许触发 MC（Gen 5.1 仍由元认知门控把关，Gen 5.0 用收紧阈值，Gen 4.1 用旧阈值）；
-   * - `false`：显式硬关闭 MC（便于纯直觉对比与单测）；
-   * - `'auto'` 或未传：Gen 5.1 在满血档（quehao）下**自主决定**开关与世界深度，低中档及旧模型保持纯直觉。
-   */
-  enableMC?: boolean | 'auto';
-  /** 可选轻量级神经网对手（或懒加载器，仅在真正触发 MC 时才加载 models/gen1.5）。 */
-  opponentPolicy?: SearchPolicyLike | (() => Promise<SearchPolicyLike | null>);
-  /** 可选单色查表（用于 MC 世界采样与对手推演）。 */
-  table?: SuitTable;
   /** 已有神经网推理结果时直接复用，避免重复前向传播。 */
   existingPred?: DifficultyPredictionInput;
-  /** MC 搜索可选是否生成 UI 读牌雷达（默认 false 保持极速）。 */
-  includeRadar?: boolean;
 }
 
 /** 可复现 32 位 Mulberry32 PRNG，返回 [0, 1)。 */
@@ -97,70 +73,6 @@ function argmaxMasked(ids: readonly number[], scores: Float32Array | undefined, 
     }
   }
   return bestId;
-}
-
-/** 计算给定候选在温度 1.0 下的 Softmax 概率并结合 action_q 精选 Top-K（3~4）供 MC 展开。 */
-export function selectGen41MCCandidates(
-  view: PlayerView,
-  pred: DifficultyPredictionInput,
-  topK = 4,
-): MonteCarloCandidateInput[] {
-  const legalIds = view.legalActionIds;
-  const logits = pred.logits;
-  if (!logits || legalIds.length === 0) {
-    return legalIds.length > 0
-      ? [{ id: pred.id, prob: 1, logit: 0, actionQ: pred.actionQ?.[pred.id] }]
-      : [];
-  }
-
-  let maxLogit = -Infinity;
-  for (const id of legalIds) {
-    if (logits[id] > maxLogit) maxLogit = logits[id];
-  }
-  let sumExp = 0;
-  const probs = new Float32Array(ACTION_COUNT);
-  for (const id of legalIds) {
-    const e = Math.exp(logits[id] - maxLogit);
-    probs[id] = e;
-    sumExp += e;
-  }
-  if (sumExp > 0) {
-    for (const id of legalIds) probs[id] /= sumExp;
-  }
-
-  const byLogit = [...legalIds].sort((a, b) => logits[b] - logits[a] || a - b);
-  const picked: number[] = [];
-  const k = Math.max(2, Math.min(4, topK));
-
-  // 先取策略 logits 最优的前 k-1 个候选
-  for (const id of byLogit) {
-    if (picked.length >= Math.min(k, byLogit.length)) break;
-    picked.push(id);
-  }
-
-  // 若存在 action_q，额外检查所有合法动作中期望收益最高的动作（避免策略漏掉高 Q 防守/副露路线）
-  if (pred.actionQ && pred.actionQ.length >= ACTION_COUNT && byLogit.length > k) {
-    const q = pred.actionQ;
-    let bestQId = byLogit[0];
-    let bestQ = q[bestQId];
-    for (const id of legalIds) {
-      if (q[id] > bestQ) {
-        bestQ = q[id];
-        bestQId = id;
-      }
-    }
-    if (!picked.includes(bestQId) && bestQ >= q[picked[0]] - 0.35) {
-      picked[picked.length - 1] = bestQId;
-    }
-  }
-
-  return picked.map((id) => ({
-    id,
-    prob: Number(probs[id].toFixed(4)),
-    logit: Number(logits[id].toFixed(4)),
-    actionQ: pred.actionQ?.[id],
-    danger: id >= 0 && id < 54 ? pred.danger?.[id % 27] : undefined,
-  }));
 }
 
 /**
@@ -415,11 +327,10 @@ export function selectActionByDifficultySync(
 }
 
 /**
- * 统一 4 档 AI 决策入口（支持单模型 Gen 4.1 驱动雀士 / 雀杰 / 雀豪 / 雀圣）：
+ * 统一 5 档纯神经网 AI 决策入口（初心 / 雀士 / 雀杰 / 雀豪 / 骚比版）：
  * - 先执行单次神经网推理（或复用 existingPred）；
  * - 所有档位强制执行硬规则兜底（单动作直出、可胡必胡 167）；
- * - 雀圣（或显式开启 enableMC）在关键高危/吃碰/分歧局面触发 Gen 4.1 引导蒙特卡洛搜索；
- * - 其余档位零搜索开销直接按配置选牌。
+ * - 零搜索开销直接按档位配置选牌。
  */
 export async function decideWithDifficulty(
   policy: DifficultyPolicyLike,
@@ -432,103 +343,17 @@ export async function decideWithDifficulty(
     : difficultyOrSpec;
   const pred = options.existingPred ?? (await policy.predict([view]))[0];
 
-  // 硬规则快速通道：单动作或可胡必胡 167，绝不进入采样或 MC 搜索
   if (view.legalActionIds.length === 1) {
     const id = view.legalActionIds[0];
-    return { id, action: decodeAction(view, id), value: pred.value, usedMC: false, pred };
+    return { id, action: decodeAction(view, id), value: pred.value, pred };
   }
   if (view.legal_action_mask[ACTION_ID.hu] > 0.5) {
     return {
       id: ACTION_ID.hu,
       action: decodeAction(view, ACTION_ID.hu),
       value: pred.value,
-      usedMC: false,
       pred,
     };
-  }
-
-  const isGen51 = pred.searchGain !== undefined && Number.isFinite(pred.searchGain);
-  const isGen50 = !isGen51 && pred.oppTenpai !== undefined;
-  const isFullStrength =
-    spec.qGap <= 0 && spec.temp <= 0 && spec.callBias === 0 && spec.defBias === 0;
-
-  // Gen 5.1 在满血档（quehao）且未显式禁用（enableMC !== false）时，由元认知三头自主决定是否开启蒙特卡洛
-  const shouldUseMC =
-    options.enableMC === false
-      ? false
-      : options.enableMC === true
-        ? true
-        : (isGen51 && isFullStrength) || spec.enableMC;
-  const table = options.table ?? policy.table;
-
-  if (shouldUseMC && table && pred.logits) {
-    const candidates = selectGen41MCCandidates(view, pred, 4);
-    const hasOppProvider = Boolean(options.opponentPolicy);
-    const metaGate = evaluateGen51SearchGate(view, candidates, {
-      searchGain: pred.searchGain,
-      searchFlipProb: pred.searchFlipProb,
-      thinkBudget: pred.thinkBudget,
-      hasNeuralOpponent: hasOppProvider,
-    });
-    const triggerMC = metaGate
-      ? metaGate.trigger
-      : isGen50
-        ? shouldTriggerGen50MonteCarlo(view, candidates, pred.danger, pred.actionQ)
-        : shouldTriggerGen41MonteCarlo(view, candidates, pred.danger, {
-            dangerTrigger: 0.12,
-            top1SkipProb: 0.95,
-            top1SplitProb: 0.88,
-          });
-    if (triggerMC) {
-      const resolvedOpp =
-        typeof options.opponentPolicy === 'function'
-          ? (await options.opponentPolicy()) ?? undefined
-          : options.opponentPolicy;
-      const worlds = metaGate ? metaGate.worlds : isGen50 ? 16 : 10;
-      const maxBudgetMs = metaGate
-        ? resolvedOpp
-          ? metaGate.budgetMs
-          : Math.min(metaGate.budgetMs, worlds >= 24 ? 720 : worlds >= 20 ? 560 : 420)
-        : isGen50
-          ? resolvedOpp
-            ? 1000
-            : 420
-          : resolvedOpp
-            ? 750
-            : 360;
-      const mc = await runMonteCarloSearch(policy, view, table, candidates, pred.value, {
-        worlds,
-        topK: 4,
-        selectionMode: 'combined',
-        multiCircle: true,
-        maxSteps: 16,
-        priorWeight: 4.5,
-        defBias: spec.defBias,
-        dangerScoreScale: 6.0,
-        maxBudgetMs,
-        opponentPolicy: resolvedOpp,
-        danger: pred.danger,
-        handEstimate: pred.handEstimate,
-        waitEstimate: pred.waitEstimate,
-        actionQ: pred.actionQ,
-        oppTenpai: pred.oppTenpai,
-        oppThreat: pred.oppThreat,
-        worldWeights: pred.worldWeights,
-        worldQ: pred.worldQ,
-        includeRadar: options.includeRadar ?? false,
-        seed: options.seed,
-      });
-      if (mc.used && view.legal_action_mask[mc.bestId] > 0.5) {
-        return {
-          id: mc.bestId,
-          action: decodeAction(view, mc.bestId),
-          value: mc.expectedValue,
-          usedMC: true,
-          mcResult: mc,
-          pred,
-        };
-      }
-    }
   }
 
   const rng = options.rng ?? (options.seed !== undefined ? createSeededRng(options.seed) : Math.random);
@@ -537,7 +362,6 @@ export async function decideWithDifficulty(
     id: chosenId,
     action: decodeAction(view, chosenId),
     value: pred.value,
-    usedMC: false,
     pred,
   };
 }

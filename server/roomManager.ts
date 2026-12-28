@@ -1585,11 +1585,10 @@ export class RoomManager {
     return gen4 ?? this.aiPolicy ?? (await this.resolveRoomAIPolicy(room));
   }
 
-  /** 供前端「AI 一选 / 深度思考」按当前回合请求 Gen 4 Top-3 推荐及预期净分。 */
+  /** 供前端「AI 一选」按当前回合请求旗舰模型 Top-3 推荐及预期净分。 */
   async getAIAdviceForUser(
     roomCode: string,
     userId: string,
-    deep = false,
   ): Promise<AIAdviceResult | null> {
     const room = this.getRoom(roomCode);
     if (!room || room.phase !== 'playing') return null;

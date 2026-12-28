@@ -121,9 +121,9 @@ export const api = {
       };
     }>(`/api/rooms/${encodeURIComponent(code)}`),
   getAIProfiles: () => apiFetch<{ profiles: AIProfileOption[] }>('/api/ai/profiles'),
-  getRoomAIAdvice: (code: string, deep = false) =>
+  getRoomAIAdvice: (code: string) =>
     apiFetch<{ advice: AIAdviceResult }>(
-      `/api/rooms/${encodeURIComponent(code)}/ai-advice${deep ? '?mode=mc' : ''}`,
+      `/api/rooms/${encodeURIComponent(code)}/ai-advice`,
     ),
   getRoomTileRadar: (code: string) =>
     apiFetch<{ radar: TileReadingRadar }>(`/api/rooms/${encodeURIComponent(code)}/tile-radar`),

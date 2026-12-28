@@ -12,7 +12,6 @@ import { fileURLToPath } from 'node:url';
 import { chooseGen0 } from '../../src/mahjong-core/ai/gen0.ts';
 import {
   createSeededRng,
-  decideWithDifficulty,
   selectActionByDifficultySync,
 } from '../../src/mahjong-core/ai/difficultyPolicy.ts';
 import { ACTION_ID, RuleAdapter, decodeAction } from '../../src/mahjong-core/engine/RuleAdapter.ts';
@@ -33,7 +32,6 @@ interface EvalStats {
   meldRounds: number;
   decisions: number;
   decisionMs: number;
-  mcTriggers: number;
   missedHuCount: number;
   maxQDropObserved: number;
   overGapCount: number;
@@ -69,7 +67,6 @@ function createEmptyStats(): EvalStats {
     meldRounds: 0,
     decisions: 0,
     decisionMs: 0,
-    mcTriggers: 0,
     missedHuCount: 0,
     maxQDropObserved: 0,
     overGapCount: 0,
@@ -85,7 +82,6 @@ function mergeStats(dst: EvalStats, src: EvalStats): void {
   dst.meldRounds += src.meldRounds;
   dst.decisions += src.decisions;
   dst.decisionMs += src.decisionMs;
-  dst.mcTriggers += src.mcTriggers;
   dst.missedHuCount += src.missedHuCount;
   dst.maxQDropObserved = Math.max(dst.maxQDropObserved, src.maxQDropObserved);
   dst.overGapCount += src.overGapCount;
@@ -115,7 +111,6 @@ function summarize(st: EvalStats) {
     dealInRate: st.seatRounds > 0 ? st.dealIns / st.seatRounds : 0,
     meldRate: st.seatRounds > 0 ? st.meldRounds / st.seatRounds : 0,
     avgDecisionMs: st.decisions > 0 ? st.decisionMs / st.decisions : 0,
-    mcRate: st.decisions > 0 ? st.mcTriggers / st.decisions : 0,
     missedHuCount: st.missedHuCount,
     maxQDropObserved: st.maxQDropObserved,
     overGapCount: st.overGapCount,
@@ -271,32 +266,13 @@ async function runJobChunk(
         const pred = preds[k];
         const spec = AI_DIFFICULTY_CONFIGS[meta.kind];
 
-        let chosenId: number;
-        let extraMs = 0;
-        let usedMC = false;
-
-        if (spec.enableMC) {
-          const tDec = performance.now();
-          const res = await decideWithDifficulty(handle, view, spec, {
-            existingPred: pred,
-            enableMC: true,
-            table,
-            includeRadar: false,
-            seed: ((meta.slot.seed * 73856093) ^ (meta.slot.steps * 19349663) ^ meta.seat) >>> 0,
-          });
-          extraMs = performance.now() - tDec;
-          chosenId = res.id;
-          usedMC = res.usedMC;
-        } else {
-          const tDec = performance.now();
-          chosenId = selectActionByDifficultySync(view, pred, spec, meta.slot.rngs[meta.seat]);
-          extraMs = performance.now() - tDec;
-        }
+        const tDec = performance.now();
+        const chosenId = selectActionByDifficultySync(view, pred, spec, meta.slot.rngs[meta.seat]);
+        const extraMs = performance.now() - tDec;
 
         if (meta.kind === job.target) {
           stats.decisions++;
           stats.decisionMs += perViewMs + extraMs;
-          if (usedMC) stats.mcTriggers++;
           if (view.legal_action_mask[ACTION_ID.hu] > 0.5 && chosenId !== ACTION_ID.hu) {
             stats.missedHuCount++;
           }
@@ -472,13 +448,13 @@ async function runMaster() {
     const oppTitle = opponent === 'quehao' ? '雀豪（Gen 4.1 裸网基准）' : 'Gen 0 规则 AI';
     console.log(`### 对阵基准：${oppTitle}`);
     console.log(
-      '| 难度档位 | 席位局数 | meanNet | ci95 | winRate | dealInRate | meldRate | avgDecisionMs | MC触发率 | 漏胡 | 最大Q差 |',
+      '| 难度档位 | 席位局数 | meanNet | ci95 | winRate | dealInRate | meldRate | avgDecisionMs | 漏胡 | 最大Q差 |',
     );
-    console.log('| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |');
+    console.log('| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |');
     for (const target of tierFilter) {
       if (target === opponent) {
         console.log(
-          `| ${AI_DIFFICULTY_CONFIGS[target].label} (${target}) | 基准 | +0.000 | ±0.000 | - | - | - | - | 0.0% | 0 | 0.00 |`,
+          `| ${AI_DIFFICULTY_CONFIGS[target].label} (${target}) | 基准 | +0.000 | ±0.000 | - | - | - | - | 0 | 0.00 |`,
         );
         continue;
       }
@@ -488,7 +464,7 @@ async function runMaster() {
       const s = summarize(st);
       const sign = s.meanNet >= 0 ? '+' : '';
       console.log(
-        `| ${AI_DIFFICULTY_CONFIGS[target].label} (${target}) | ${s.seatRounds} | ${sign}${s.meanNet.toFixed(3)} | ±${s.ci95.toFixed(3)} | ${(s.winRate * 100).toFixed(1)}% | ${(s.dealInRate * 100).toFixed(1)}% | ${(s.meldRate * 100).toFixed(1)}% | ${s.avgDecisionMs.toFixed(1)}ms | ${(s.mcRate * 100).toFixed(1)}% | ${s.missedHuCount} | ${s.maxQDropObserved.toFixed(2)} |`,
+        `| ${AI_DIFFICULTY_CONFIGS[target].label} (${target}) | ${s.seatRounds} | ${sign}${s.meanNet.toFixed(3)} | ±${s.ci95.toFixed(3)} | ${(s.winRate * 100).toFixed(1)}% | ${(s.dealInRate * 100).toFixed(1)}% | ${(s.meldRate * 100).toFixed(1)}% | ${s.avgDecisionMs.toFixed(1)}ms | ${s.missedHuCount} | ${s.maxQDropObserved.toFixed(2)} |`,
       );
     }
     console.log('');

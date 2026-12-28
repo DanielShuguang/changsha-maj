@@ -389,23 +389,28 @@ def optimize_dup_ppo_batch_v42(
     legal = mask > 0.5
     free = (mask.sum(1) > 1.5) & (mask[:, 167] < 0.5)
 
-    # 1) 纯净同牌复式 PPO 窄裁剪目标（0.15，对齐 Gen 4.1 黄金稳态，且与 rollout oracle_keep 严格同策略零偏差）
+    # 1) 纯净同牌复式 PPO 窄裁剪目标（0.15 + 继承 Gen 4.1 吃碰与副露首打 1.25× 关键步加权）
     logp, _ = behavior(logits, mask, temperature)
     logratio = logp.gather(1, b['action'][:, None]).squeeze(1) - b['logp']
     ratio = logratio.clamp(-12.0, 12.0).exp()
     adv = b['adv']
     clipped = torch.minimum(ratio * adv, ratio.clamp(0.85, 1.15) * adv)
-    policy_loss = -average(clipped, free.float())
+    post_m = b.get('post')
+    important = (mask[:, 162:166].sum(1) > 0.5) if post_m is None else ((post_m > 0.5) | (mask[:, 162:166].sum(1) > 0.5))
+    policy_loss = -average(clipped, free.float() * (1.0 + 0.25 * important.float()))
 
-    # 2) 按 (1 - 0.85 * oracle_keep) 解耦锚定 KL：天眼样本松锚允许大胆发现上帝级攻防，盲打样本强锚守住高熵基本功！
-    reference = b['reference']
-    ref_logp, ref_p = masked_log_probs(reference, mask)
+    # 2) 按 (1 - 0.85 * oracle_keep) 解耦锚定 KL；脱锚模式 (anchor_kl_coef<=0) 彻底跳过锚点计算零开销
     cur_logp, cur_p = masked_log_probs(logits, mask)
-    if use_oracle_guiding and keep_arg is not None:
-        kl_weight = free.float() * (1.0 - 0.85 * keep_arg.to(logits.dtype))
+    reference = b.get('reference')
+    if anchor_kl_coef > 0.0 and reference is not None:
+        ref_logp, ref_p = masked_log_probs(reference, mask)
+        if use_oracle_guiding and keep_arg is not None:
+            kl_weight = free.float() * (1.0 - 0.85 * keep_arg.to(logits.dtype))
+        else:
+            kl_weight = free.float()
+        anchor_kl = average(((ref_logp - cur_logp.clamp_min(-30.0)) * ref_p).sum(1), kl_weight)
     else:
-        kl_weight = free.float()
-    anchor_kl = average(((ref_logp - cur_logp.clamp_min(-30.0)) * ref_p).sum(1), kl_weight)
+        anchor_kl = policy_loss.new_zeros(())
 
     raw_ent = -(cur_p * cur_logp.clamp_min(-30.0) * legal.float()).sum(dim=1)
     disc_m, call_m = entropy_groups(mask)
@@ -431,16 +436,17 @@ def optimize_dup_ppo_batch_v42(
     plan_ce = F.cross_entropy(chosen_plan, b['plan'], ignore_index=-1, reduction='none')
     plan_loss = average(plan_ce, b['plan'] >= 0)
 
+    # 3) 4.1 强化零方差读河配比：拉重 danger/hand/wait/tenpai 给脱锚大网筑牢牌理骨架，同时锁住 pub_val=0.10 / q_exec=0.08 防缩龟
     aux = (
         pub_val_loss
-        + 0.25 * danger_loss
-        + 0.15 * hand_loss
-        + 0.08 * wait_loss
-        + 0.05 * tenpai_loss
-        + 0.03 * threat_loss
-        + 0.04 * q_exec
-        + 0.025 * opp_loss
-        + 0.03 * plan_loss
+        + 0.55 * danger_loss
+        + 0.35 * hand_loss
+        + 0.14 * wait_loss
+        + 0.08 * tenpai_loss
+        + 0.04 * threat_loss
+        + 0.08 * q_exec
+        + 0.035 * opp_loss
+        + 0.05 * plan_loss
     )
 
     loss = (
