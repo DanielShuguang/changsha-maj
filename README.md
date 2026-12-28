@@ -190,6 +190,16 @@ npm run dev
 
 所有静态响应都带 `Vary: Accept-Encoding`，共享缓存（CDN）不会把 Brotli 响应投递给不支持 Brotli 的客户端。接入 CDN 时只需把 `/assets/*` 与 `/models/*` 指向 CDN 源站即可，无需改动业务代码；注意 `public/sw.js` 对跨域请求会直接放行，跨域资源的离线能力由 CDN 自身承担。
 
+### 云端 SDK 按需加载
+
+Firebase SDK（约 56 KB brotli）**不进首屏依赖图**。绝大多数茶客只用本地账号或「快捷茶客体验」入馆，根本不需要云端存档，因此由 [云端会话标记](src/services/cloudSession.ts) 记录本浏览器是否曾用 Google 账号登录：
+
+- 没有标记 → 整个 Firebase SDK 永不下载，浏览器实测零 `googleapis.com` 请求；
+- 有标记 → 进馆时按需加载并自动恢复云端会话；
+- 点「Google 账号云端存档登录」→ 点击时才加载 SDK。
+
+标记模块刻意不 import 任何 Firebase 模块，否则它自己会被打进首屏依赖图。加载失败（离线或外网不可达）时按「无云端会话」处理并清除标记，不会把首屏卡在登录态检查上。
+
 - **应用与联机**可从[模式入口](src/main.tsx)、[茶馆大厅](src/App.tsx)、[服务入口](server.ts)和[房间管理](server/roomManager.ts)开始阅读。
 - **共用规则**见[麻将牌面](src/components/MahjongTile.tsx)、[胡牌与起手胡判定](src/shared/mahjongRules.ts)和[向听数计算](src/shared/handDistance.ts)。
 - **单人闯关**见[关卡与道具配置](src/rogue/config.ts)、[摸打和结算](src/rogue/runEngine.ts)、[验胡与向听](src/rogue/huAdapter.ts)、[遗物效果](src/rogue/relics.ts)和[轮盘扎鸟](src/rogue/bird.ts)。
