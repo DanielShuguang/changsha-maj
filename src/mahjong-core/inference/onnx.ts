@@ -70,7 +70,10 @@ export async function loadPolicy<T extends Tensor>(
   }
   const featureVersion = info.featureVersion;
   const channels = info.channels;
-  const data = Uint8Array.from(bytes);
+  const data: Uint8Array<ArrayBuffer> =
+    bytes.buffer instanceof ArrayBuffer && bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
+      ? (bytes as Uint8Array<ArrayBuffer>)
+      : Uint8Array.from(bytes);
   const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', data));
   const hex = Array.from(hash, b => b.toString(16).padStart(2, '0')).join('');
   if (hex !== info.sha256) throw new Error('模型摘要不一致');
@@ -111,16 +114,16 @@ export async function loadPolicy<T extends Tensor>(
           id,
           action: decodeAction(view, id),
           value: values[i],
-          embedding: vectors.slice(i * 128, (i + 1) * 128),
-          logits: logits.slice(offset, offset + ACTION_COUNT),
-          actionQ: actionQ.slice(offset, offset + ACTION_COUNT),
-          danger: danger.slice(i * 27, (i + 1) * 27),
-          opponentDiscard: opponentDiscard.slice(i * 81, (i + 1) * 81),
-          meldPlan: meldPlan.slice(i * 108, (i + 1) * 108),
-          handEstimate: handEstimate.slice(i * 81, (i + 1) * 81),
-          waitEstimate: waitEstimate.slice(i * 81, (i + 1) * 81),
-          oppTenpai: oppTenpai.slice(i * 3, (i + 1) * 3),
-          oppThreat: oppThreat.slice(i * 3, (i + 1) * 3),
+          embedding: batch === 1 ? vectors : vectors.slice(i * 128, (i + 1) * 128),
+          logits: batch === 1 ? logits : logits.slice(offset, offset + ACTION_COUNT),
+          actionQ: batch === 1 ? actionQ : actionQ.slice(offset, offset + ACTION_COUNT),
+          danger: batch === 1 ? danger : danger.slice(i * 27, (i + 1) * 27),
+          opponentDiscard: batch === 1 ? opponentDiscard : opponentDiscard.slice(i * 81, (i + 1) * 81),
+          meldPlan: batch === 1 ? meldPlan : meldPlan.slice(i * 108, (i + 1) * 108),
+          handEstimate: batch === 1 ? handEstimate : handEstimate.slice(i * 81, (i + 1) * 81),
+          waitEstimate: batch === 1 ? waitEstimate : waitEstimate.slice(i * 81, (i + 1) * 81),
+          oppTenpai: batch === 1 ? oppTenpai : oppTenpai.slice(i * 3, (i + 1) * 3),
+          oppThreat: batch === 1 ? oppThreat : oppThreat.slice(i * 3, (i + 1) * 3),
         });
       }
       return results;

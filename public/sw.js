@@ -1,4 +1,4 @@
-const CACHE_NAME = 'yuelu-teahouse-shell-v1';
+const CACHE_NAME = 'yuelu-teahouse-shell-v2';
 const SHELL_ASSETS = ['/manifest.webmanifest', '/icon.svg', '/pwa-192x192.png', '/pwa-512x512.png'];
 
 self.addEventListener('install', (event) => {
@@ -26,17 +26,35 @@ self.addEventListener('fetch', (event) => {
   if (url.origin !== self.location.origin) return;
   if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/ws')) return;
 
-  // 静态图标与清单优先缓存，页面与脚本采用网络优先避免开发或更新后残留旧版
-  if (SHELL_ASSETS.includes(url.pathname)) {
+  // 带内容哈希的构建产物（/assets/*）与静态图标采用缓存优先，二次进桌零网络等待
+  if (url.pathname.startsWith('/assets/') || SHELL_ASSETS.includes(url.pathname)) {
     event.respondWith(
-      caches.match(req).then((cached) => cached || fetch(req)),
+      caches.match(req).then((cached) => {
+        if (cached) return cached;
+        return fetch(req).then((res) => {
+          if (res.ok && res.type === 'basic') {
+            const copy = res.clone();
+            void caches.open(CACHE_NAME).then((cache) => cache.put(req, copy));
+          }
+          return res;
+        });
+      }),
     );
     return;
   }
 
+  // HTML 导航走网络优先并缓存最新首页供离线兜底
   if (req.mode === 'navigate') {
     event.respondWith(
-      fetch(req).catch(() => caches.match('/')),
+      fetch(req)
+        .then((res) => {
+          if (res.ok) {
+            const copy = res.clone();
+            void caches.open(CACHE_NAME).then((cache) => cache.put('/', copy));
+          }
+          return res;
+        })
+        .catch(() => caches.match('/')),
     );
   }
 });

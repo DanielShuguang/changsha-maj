@@ -60,9 +60,10 @@ export interface CatRig {
 }
 
 function drawSinglePaintStroke(ctx: CanvasRenderingContext2D, stroke: CatPaintStroke): void {
+  const size = ctx.canvas.width || 512;
   ctx.fillStyle = stroke.color;
   ctx.beginPath();
-  ctx.arc(stroke.x * 512, (1 - stroke.y) * 512, stroke.radius * 512, 0, Math.PI * 2);
+  ctx.arc(stroke.x * size, (1 - stroke.y) * size, stroke.radius * size, 0, Math.PI * 2);
   ctx.fill();
 }
 
@@ -71,6 +72,9 @@ function paintCoatCanvas(
   config: CatConfig,
   part: 'head' | 'body' | 'tail',
 ): void {
+  const scale = (ctx.canvas.width || 512) / 512;
+  ctx.save();
+  if (scale !== 1) ctx.scale(scale, scale);
   const baseColor = part === 'tail' ? config.colors.tail : config.colors.body;
   ctx.fillStyle = baseColor;
   ctx.fillRect(0, 0, 512, 512);
@@ -251,6 +255,7 @@ function paintCoatCanvas(
     }
   }
 
+  ctx.restore();
   for (const stroke of config.paintStrokes) {
     if (stroke.part !== part) continue;
     drawSinglePaintStroke(ctx, stroke);
@@ -258,16 +263,17 @@ function paintCoatCanvas(
 }
 
 /**
- * 512×512 高清毛发纹理：
- * 头部 UV 正面居中于 (256, 256)。
+ * 头部保持 512×512 高清毛发纹理；身体与尾巴在无手绘笔触时采用 256×256（四猫立省 75% 贴图显存与首帧绘制耗时）。
  */
 function renderCoatTexture(
   config: CatConfig,
   part: 'head' | 'body' | 'tail',
 ): CatPaintSurface {
+  const hasPartStrokes = config.paintStrokes.some((s) => s.part === part);
+  const size = part === 'head' || hasPartStrokes ? 512 : 256;
   const canvas = document.createElement('canvas');
-  canvas.width = 512;
-  canvas.height = 512;
+  canvas.width = size;
+  canvas.height = size;
   const ctx = canvas.getContext('2d')!;
   paintCoatCanvas(ctx, config, part);
 

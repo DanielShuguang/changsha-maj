@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { BREED_MAP } from '../shared/catBreeds';
 import {
   AI_PROFILE_CATALOG,
@@ -51,6 +51,8 @@ export const RoomLobbyModal: React.FC<RoomLobbyModalProps> = ({
 }) => {
   const [copiedMode, setCopiedMode] = useState<'code' | 'link' | null>(null);
   const [fallbackCopyText, setFallbackCopyText] = useState<string | null>(null);
+  const [starting, setStarting] = useState(false);
+  const [pendingSeat, setPendingSeat] = useState<number | 'spectator' | null>(null);
   // 收起后露出牌桌，可直接点猫丢纸团、看它们对峙
   const [localCollapsed, setLocalCollapsed] = useState(false);
   const collapsed = controlledCollapsed ?? localCollapsed;
@@ -59,6 +61,34 @@ export const RoomLobbyModal: React.FC<RoomLobbyModalProps> = ({
     onCollapsedChange?.(next);
   };
   const mySeat = room.players.find((p) => p.userId === myUserId)?.seatIndex;
+
+  useEffect(() => {
+    setPendingSeat(null);
+  }, [mySeat, room.viewerRole, room.roomCode]);
+
+  useEffect(() => {
+    if (!starting) return;
+    const timer = window.setTimeout(() => setStarting(false), 3000);
+    return () => window.clearTimeout(timer);
+  }, [starting]);
+
+  useEffect(() => {
+    if (pendingSeat === null) return;
+    const timer = window.setTimeout(() => setPendingSeat(null), 2500);
+    return () => window.clearTimeout(timer);
+  }, [pendingSeat]);
+
+  const handleSeatClick = (seat: number | 'spectator') => {
+    if (pendingSeat !== null || starting) return;
+    setPendingSeat(seat);
+    onSelectSeat(seat);
+  };
+
+  const handleStartClick = () => {
+    if (starting) return;
+    setStarting(true);
+    onStartMatch();
+  };
   const isHost = room.hostUserId === myUserId;
   const availableAIProfiles = (
     aiProfiles ??
@@ -411,10 +441,11 @@ export const RoomLobbyModal: React.FC<RoomLobbyModalProps> = ({
                   {p.isAI ? (
                     <button
                       type="button"
-                      onClick={() => onSelectSeat(p.seatIndex)}
-                      className="th-btn-secondary w-full rounded py-1.5 text-xs font-semibold"
+                      disabled={pendingSeat !== null || starting}
+                      onClick={() => handleSeatClick(p.seatIndex)}
+                      className="th-btn-secondary w-full rounded py-1.5 text-xs font-semibold disabled:opacity-65"
                     >
-                      坐此牌位
+                      {pendingSeat === p.seatIndex ? '入座中…' : '坐此牌位'}
                     </button>
                   ) : isMine ? (
                     <div className="py-1 text-center text-xs font-semibold text-[#72cf97]">已入座</div>
@@ -443,22 +474,24 @@ export const RoomLobbyModal: React.FC<RoomLobbyModalProps> = ({
             )}
             <button
               type="button"
-              onClick={() => onSelectSeat('spectator')}
-              className="th-btn-secondary ml-1 inline-flex items-center gap-1 rounded px-2.5 py-1 text-xs whitespace-nowrap"
+              disabled={pendingSeat !== null || starting}
+              onClick={() => handleSeatClick('spectator')}
+              className="th-btn-secondary ml-1 inline-flex items-center gap-1 rounded px-2.5 py-1 text-xs whitespace-nowrap disabled:opacity-65"
             >
               <Eye className="h-3.5 w-3.5" />
-              侧后观战
+              {pendingSeat === 'spectator' ? '切换中…' : '侧后观战'}
             </button>
           </div>
 
           {isHost ? (
             <button
               type="button"
-              onClick={onStartMatch}
-              className="th-btn-primary inline-flex items-center gap-2 rounded-lg px-6 py-2.5 text-sm font-bold whitespace-nowrap"
+              disabled={starting}
+              onClick={handleStartClick}
+              className="th-btn-primary inline-flex items-center gap-2 rounded-lg px-6 py-2.5 text-sm font-bold whitespace-nowrap disabled:opacity-70"
             >
               <Play className="h-4 w-4" />
-              开始长沙麻将牌局
+              {starting ? '正在开局…' : '开始长沙麻将牌局'}
             </button>
           ) : (
             <div className="inline-flex items-center gap-1.5 text-xs text-[#dfc070]">

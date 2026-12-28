@@ -106,12 +106,10 @@ function createWoodPlankTexture(): { colorTex: THREE.CanvasTexture; bumpTex: THR
 
   const colorTex = new THREE.CanvasTexture(c);
   colorTex.colorSpace = THREE.SRGBColorSpace;
-  const bumpTex = new THREE.CanvasTexture(c);
-  for (const tex of [colorTex, bumpTex]) {
-    tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
-    tex.repeat.set(4, 4);
-  }
-  return { colorTex, bumpTex };
+  colorTex.wrapS = colorTex.wrapT = THREE.RepeatWrapping;
+  colorTex.repeat.set(4, 4);
+  // 复用同一张 1024² 木板贴图作为 bumpMap，避免额外上传 ~5.3–10.7 MB 重复显存
+  return { colorTex, bumpTex: colorTex };
 }
 
 /** 横竖扶手沿木料长度展开同一张纹理。 */
@@ -676,9 +674,9 @@ export function buildTeahouseScene(scene: THREE.Scene, maxAnisotropy: number): T
 
   // ==================== 茶馆木地板与围护建筑 ====================
   const { colorTex: woodTex, bumpTex: woodBump } = createWoodPlankTexture();
-  woodTex.anisotropy = woodBump.anisotropy = Math.min(8, maxAnisotropy);
+  woodTex.anisotropy = Math.min(8, maxAnisotropy);
   const floorLight = createWindowLightMap();
-  textures.push(woodTex, woodBump, floorLight);
+  textures.push(woodTex, floorLight);
 
   const floorMat = trackMat(
     new THREE.MeshStandardMaterial({

@@ -789,6 +789,12 @@ export class WasmSessionArena {
     return pos * 4;
   }
 
+  /** 从 Wasm 静态区读取已固定权重（仅作为非常规输入形状回退兜底）。 */
+  readPinned(ptr: number, len: number): Float32Array {
+    const start = ptr >>> 2;
+    return this.f32.subarray(start, start + len);
+  }
+
   /** 将 [K, N] 常量矩阵一次性预转置为 [N, K] 并固定到 Wasm 静态区，供零拷贝 4-row sgemm_nt 调用。 */
   pinTransposed2D(data: Float32Array, K: number, N: number): number {
     const pos = (this.staticFloats + 3) & ~3;

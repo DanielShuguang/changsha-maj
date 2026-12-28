@@ -163,9 +163,15 @@ export class TileContactShadows {
     this.upload();
   }
 
-  setTiles(root: THREE.Group): void {
+  setTiles(root: THREE.Group, staticInst?: THREE.InstancedMesh, staticStart = 0): void {
     this.mesh.count = this.wallCount;
     this.moving.length = 0;
+    if (staticInst) {
+      for (let i = staticStart; i < staticInst.count; i++) {
+        staticInst.getMatrixAt(i, this.wallTile);
+        this.append(this.wallTile);
+      }
+    }
     for (const frame of root.children) {
       for (const tile of frame.children) {
         const body = tile.children[0] as THREE.Mesh | undefined;

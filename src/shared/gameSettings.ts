@@ -32,13 +32,12 @@ const DISCARD_PREVIEW_VERSION = 3;
 const CAMERA_25D_VERSION = 4;
 const PERF_OVERLAY_OFF_VERSION = 5;
 
-/** 根据当前设备性能智能选择首开画质，均衡档兼顾高清手牌与 60 帧流畅度。 */
+/** 根据当前设备性能智能选择首开画质，均衡档兼顾高清手牌与 60 帧流畅度（高画质留作设置页手动切换，避免核显多核笔记本误开 2.5× DPR + 实时阴影）。 */
 export function detectRecommendedQuality(): GraphicsQuality {
   if (typeof navigator === 'undefined') return 'medium';
   const cores = navigator.hardwareConcurrency ?? 8;
   const mem = (navigator as { deviceMemory?: number }).deviceMemory ?? 8;
   if (cores <= 2 || mem <= 2) return 'low';
-  if (cores >= 12 && mem >= 8) return 'high';
   return 'medium';
 }
 

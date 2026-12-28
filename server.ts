@@ -406,10 +406,15 @@ export async function createAppServer(options: AppServerOptions = {}) {
 
   app.get('/api/paipu', requireAuth, async (req: express.Request & { user?: UserProfile }, res) => {
     try {
+      let timerId: ReturnType<typeof setTimeout> | null = null;
       await Promise.race([
-        rm.flushPendingReviews(),
-        new Promise<void>((resolve) => setTimeout(resolve, 3000)),
-      ]);
+        rm.flushPendingReviews(req.user!.id),
+        new Promise<void>((resolve) => {
+          timerId = setTimeout(resolve, 3000);
+        }),
+      ]).finally(() => {
+        if (timerId) clearTimeout(timerId);
+      });
       const records = await store.getUserPaipuListAsync(req.user!.id);
       res.json({ records });
     } catch (err) {
@@ -597,10 +602,6 @@ export async function createAppServer(options: AppServerOptions = {}) {
         return;
       }
 
-      // Refresh profile from store cache so latest catConfig is always used
-      const latestUser = store.getUserById(authedUser.id);
-      if (latestUser) authedUser = latestUser;
-
       // 拒绝跨回合延迟到达的双击、旧标签页请求和离座连接；若回合已前进则主动静默校时。
       if (type.startsWith('game:')) {
         const room = activeRoomCode && rm.getRoom(activeRoomCode);
@@ -613,6 +614,8 @@ export async function createAppServer(options: AppServerOptions = {}) {
 
       switch (type) {
         case 'room:join': {
+          const latestUser = store.getUserById(authedUser.id);
+          if (latestUser) authedUser = latestUser;
           const roomCode = String(msg.roomCode ?? '').trim().toUpperCase();
           if (activeRoomCode && activeRoomCode !== roomCode) {
             rm.handleDisconnect(ws, true);
@@ -646,6 +649,8 @@ export async function createAppServer(options: AppServerOptions = {}) {
         case 'room:seat': {
           if (!ensureActiveRoomClient()) return;
           if (!rm.consumeRequestId(activeRoomCode!, authedUser.id, msg.requestId)) return;
+          const latestUser = store.getUserById(authedUser.id);
+          if (latestUser) authedUser = latestUser;
           const target = msg.seat === 'spectator' ? 'spectator' : Number(msg.seat);
           rm.selectSeat(activeRoomCode!, authedUser, target);
           break;
@@ -777,12 +782,28 @@ export async function createAppServer(options: AppServerOptions = {}) {
   if (attachVite) {
     if (process.env.NODE_ENV === 'production') {
       const distDir = path.resolve(process.cwd(), 'dist');
-      app.use(express.static(distDir));
+      app.use(
+        '/assets',
+        express.static(path.join(distDir, 'assets'), {
+          maxAge: '1y',
+          immutable: true,
+        }),
+      );
+      app.use(
+        express.static(distDir, {
+          setHeaders: (res, filePath) => {
+            if (filePath.endsWith('index.html') || filePath.endsWith('sw.js')) {
+              res.setHeader('Cache-Control', 'no-cache');
+            }
+          },
+        }),
+      );
       app.use((req, res, next) => {
         if (req.method !== 'GET' || req.path.startsWith('/api') || req.path.startsWith('/ws')) {
           next();
           return;
         }
+        res.setHeader('Cache-Control', 'no-cache');
         res.sendFile(path.join(distDir, 'index.html'));
       });
     } else {
@@ -818,6 +839,7 @@ export async function createAppServer(options: AppServerOptions = {}) {
         await vite.close();
       }
       rm.destroy();
+      await store.flushSaveAsync();
       if (ownedPolicy) {
         if (rm.getAIPolicy() === ownedPolicy) rm.setAIPolicy(null);
         await ownedPolicy.release();

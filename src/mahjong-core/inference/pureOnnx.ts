@@ -395,6 +395,330 @@ function broadcastStrides(dims: number[], outRank: number): number[] {
   return out;
 }
 
+const EMPTY_F32 = new Float32Array(0);
+
+function sameDims(a: number[], b: number[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+/**
+ * 快速判定两张量的常见广播模式（返回 0=同形, 1=标量B, 2=标量A, 3=尾部1重复B, 4=尾部1重复A,
+ * 5=尾部后缀平铺B, 6=尾部后缀平铺A, 7=3D中轴通道B [N,C,L]&[1,C,1], 8=3D中轴通道A, 9=通用广播）。
+ */
+function detectBroadcastMode(ad: number[], al: number, bd: number[], bl: number): number {
+  if (al === bl && sameDims(ad, bd)) return 0;
+  if (bl === 1) return 1;
+  if (al === 1) return 2;
+  const ar = ad.length;
+  const br = bd.length;
+  if (ar === br) {
+    // 检查尾部 1 广播: a=[d0..dk, ...], b=[d0..dk, 1, 1]
+    if (al > bl && al % bl === 0) {
+      let split = br;
+      while (split > 0 && bd[split - 1] === 1) split--;
+      if (split > 0 && split < br) {
+        let match = true;
+        for (let i = 0; i < split; i++) {
+          if (ad[i] !== bd[i]) {
+            match = false;
+            break;
+          }
+        }
+        if (match) return 3;
+      }
+    }
+    if (bl > al && bl % al === 0) {
+      let split = ar;
+      while (split > 0 && ad[split - 1] === 1) split--;
+      if (split > 0 && split < ar) {
+        let match = true;
+        for (let i = 0; i < split; i++) {
+          if (ad[i] !== bd[i]) {
+            match = false;
+            break;
+          }
+        }
+        if (match) return 4;
+      }
+    }
+    // 3D Conv 中轴通道广播: [N, C, L] op [1, C, 1]
+    if (ar === 3) {
+      if (bd[0] === 1 && bd[1] === ad[1] && bd[2] === 1) return 7;
+      if (ad[0] === 1 && ad[1] === bd[1] && ad[2] === 1) return 8;
+    }
+  }
+  // 尾部后缀平铺广播: e.g. [N, L, D] op [D] / [1, D] / [1, 1, D]
+  if (al > bl && al % bl === 0) {
+    let bStart = 0;
+    while (bStart < br && bd[bStart] === 1) bStart++;
+    const sigLen = br - bStart;
+    if (sigLen > 0 && sigLen <= ar) {
+      let match = true;
+      for (let i = 0; i < sigLen; i++) {
+        if (ad[ar - sigLen + i] !== bd[bStart + i]) {
+          match = false;
+          break;
+        }
+      }
+      if (match) return 5;
+    }
+  }
+  if (bl > al && bl % al === 0) {
+    let aStart = 0;
+    while (aStart < ar && ad[aStart] === 1) aStart++;
+    const sigLen = ar - aStart;
+    if (sigLen > 0 && sigLen <= br) {
+      let match = true;
+      for (let i = 0; i < sigLen; i++) {
+        if (bd[br - sigLen + i] !== ad[aStart + i]) {
+          match = false;
+          break;
+        }
+      }
+      if (match) return 6;
+    }
+  }
+  return 9;
+}
+
+/** 单态化加法算子：消除 binaryOp 闭包回调与通用步长除法开销。 */
+function addOp(a: InternalTensor, b: InternalTensor): InternalTensor {
+  let mode = detectBroadcastMode(a.dims, a.data.length, b.dims, b.data.length);
+  if (mode === 2 || mode === 4 || mode === 6 || mode === 8) {
+    const tmp = a;
+    a = b;
+    b = tmp;
+    mode -= 1;
+  }
+  const ad = a.data;
+  const bd = b.data;
+  const al = ad.length;
+  if (mode === 0) {
+    const out = new Float32Array(al);
+    for (let i = 0; i < al; i++) out[i] = ad[i] + bd[i];
+    return { data: out, dims: a.dims.slice(), dtype: 1 };
+  }
+  if (mode === 1) {
+    const out = new Float32Array(al);
+    const bv = bd[0];
+    for (let i = 0; i < al; i++) out[i] = ad[i] + bv;
+    return { data: out, dims: a.dims.slice(), dtype: 1 };
+  }
+  if (mode === 3) {
+    const out = new Float32Array(al);
+    const outer = bd.length;
+    const inner = al / outer;
+    for (let o = 0, p = 0; o < outer; o++) {
+      const bv = bd[o];
+      for (let i = 0; i < inner; i++, p++) out[p] = ad[p] + bv;
+    }
+    return { data: out, dims: a.dims.slice(), dtype: 1 };
+  }
+  if (mode === 5) {
+    const out = new Float32Array(al);
+    const inner = bd.length;
+    for (let o = 0; o < al; o += inner) {
+      for (let i = 0; i < inner; i++) out[o + i] = ad[o + i] + bd[i];
+    }
+    return { data: out, dims: a.dims.slice(), dtype: 1 };
+  }
+  if (mode === 7) {
+    const out = new Float32Array(al);
+    const [N, C, L] = a.dims;
+    let p = 0;
+    for (let n = 0; n < N; n++) {
+      for (let c = 0; c < C; c++) {
+        const bv = bd[c];
+        for (let l = 0; l < L; l++, p++) out[p] = ad[p] + bv;
+      }
+    }
+    return { data: out, dims: a.dims.slice(), dtype: 1 };
+  }
+  const dims = broadcastShape(a.dims, b.dims);
+  const rank = dims.length;
+  const n = totalSize(dims);
+  const out = new Float32Array(n);
+  const sa = broadcastStrides(a.dims, rank);
+  const sb = broadcastStrides(b.dims, rank);
+  const so = stridesFor(dims);
+  for (let idx = 0; idx < n; idx++) {
+    let rem = idx;
+    let ia = 0;
+    let ib = 0;
+    for (let d = 0; d < rank; d++) {
+      const c = (rem / so[d]) | 0;
+      rem -= c * so[d];
+      ia += c * sa[d];
+      ib += c * sb[d];
+    }
+    out[idx] = ad[ia] + bd[ib];
+  }
+  return { data: out, dims, dtype: 1 };
+}
+
+/** 单态化乘法算子：消除 binaryOp 闭包回调与通用步长除法开销。 */
+function mulOp(a: InternalTensor, b: InternalTensor): InternalTensor {
+  let mode = detectBroadcastMode(a.dims, a.data.length, b.dims, b.data.length);
+  if (mode === 2 || mode === 4 || mode === 6 || mode === 8) {
+    const tmp = a;
+    a = b;
+    b = tmp;
+    mode -= 1;
+  }
+  const ad = a.data;
+  const bd = b.data;
+  const al = ad.length;
+  if (mode === 0) {
+    const out = new Float32Array(al);
+    for (let i = 0; i < al; i++) out[i] = ad[i] * bd[i];
+    return { data: out, dims: a.dims.slice(), dtype: 1 };
+  }
+  if (mode === 1) {
+    const out = new Float32Array(al);
+    const bv = bd[0];
+    for (let i = 0; i < al; i++) out[i] = ad[i] * bv;
+    return { data: out, dims: a.dims.slice(), dtype: 1 };
+  }
+  if (mode === 3) {
+    const out = new Float32Array(al);
+    const outer = bd.length;
+    const inner = al / outer;
+    for (let o = 0, p = 0; o < outer; o++) {
+      const bv = bd[o];
+      for (let i = 0; i < inner; i++, p++) out[p] = ad[p] * bv;
+    }
+    return { data: out, dims: a.dims.slice(), dtype: 1 };
+  }
+  if (mode === 5) {
+    const out = new Float32Array(al);
+    const inner = bd.length;
+    for (let o = 0; o < al; o += inner) {
+      for (let i = 0; i < inner; i++) out[o + i] = ad[o + i] * bd[i];
+    }
+    return { data: out, dims: a.dims.slice(), dtype: 1 };
+  }
+  if (mode === 7) {
+    const out = new Float32Array(al);
+    const [N, C, L] = a.dims;
+    let p = 0;
+    for (let n = 0; n < N; n++) {
+      for (let c = 0; c < C; c++) {
+        const bv = bd[c];
+        for (let l = 0; l < L; l++, p++) out[p] = ad[p] * bv;
+      }
+    }
+    return { data: out, dims: a.dims.slice(), dtype: 1 };
+  }
+  const dims = broadcastShape(a.dims, b.dims);
+  const rank = dims.length;
+  const n = totalSize(dims);
+  const out = new Float32Array(n);
+  const sa = broadcastStrides(a.dims, rank);
+  const sb = broadcastStrides(b.dims, rank);
+  const so = stridesFor(dims);
+  for (let idx = 0; idx < n; idx++) {
+    let rem = idx;
+    let ia = 0;
+    let ib = 0;
+    for (let d = 0; d < rank; d++) {
+      const c = (rem / so[d]) | 0;
+      rem -= c * so[d];
+      ia += c * sa[d];
+      ib += c * sb[d];
+    }
+    out[idx] = ad[ia] * bd[ib];
+  }
+  return { data: out, dims, dtype: 1 };
+}
+
+/** 单态化减法算子。 */
+function subOp(a: InternalTensor, b: InternalTensor): InternalTensor {
+  const mode = detectBroadcastMode(a.dims, a.data.length, b.dims, b.data.length);
+  const ad = a.data;
+  const bd = b.data;
+  const al = ad.length;
+  const bl = bd.length;
+  if (mode === 0) {
+    const out = new Float32Array(al);
+    for (let i = 0; i < al; i++) out[i] = ad[i] - bd[i];
+    return { data: out, dims: a.dims.slice(), dtype: 1 };
+  }
+  if (mode === 1) {
+    const out = new Float32Array(al);
+    const bv = bd[0];
+    for (let i = 0; i < al; i++) out[i] = ad[i] - bv;
+    return { data: out, dims: a.dims.slice(), dtype: 1 };
+  }
+  if (mode === 2) {
+    const out = new Float32Array(bl);
+    const av = ad[0];
+    for (let i = 0; i < bl; i++) out[i] = av - bd[i];
+    return { data: out, dims: b.dims.slice(), dtype: 1 };
+  }
+  if (mode === 3) {
+    const out = new Float32Array(al);
+    const inner = al / bl;
+    for (let o = 0, p = 0; o < bl; o++) {
+      const bv = bd[o];
+      for (let i = 0; i < inner; i++, p++) out[p] = ad[p] - bv;
+    }
+    return { data: out, dims: a.dims.slice(), dtype: 1 };
+  }
+  if (mode === 5) {
+    const out = new Float32Array(al);
+    for (let o = 0; o < al; o += bl) {
+      for (let i = 0; i < bl; i++) out[o + i] = ad[o + i] - bd[i];
+    }
+    return { data: out, dims: a.dims.slice(), dtype: 1 };
+  }
+  return binaryOp(a, b, (x, y) => x - y);
+}
+
+/** 单态化除法算子。 */
+function divOp(a: InternalTensor, b: InternalTensor): InternalTensor {
+  const mode = detectBroadcastMode(a.dims, a.data.length, b.dims, b.data.length);
+  const ad = a.data;
+  const bd = b.data;
+  const al = ad.length;
+  const bl = bd.length;
+  if (mode === 0) {
+    const out = new Float32Array(al);
+    for (let i = 0; i < al; i++) out[i] = ad[i] / bd[i];
+    return { data: out, dims: a.dims.slice(), dtype: 1 };
+  }
+  if (mode === 1) {
+    const out = new Float32Array(al);
+    const inv = 1 / bd[0];
+    for (let i = 0; i < al; i++) out[i] = ad[i] * inv;
+    return { data: out, dims: a.dims.slice(), dtype: 1 };
+  }
+  if (mode === 2) {
+    const out = new Float32Array(bl);
+    const av = ad[0];
+    for (let i = 0; i < bl; i++) out[i] = av / bd[i];
+    return { data: out, dims: b.dims.slice(), dtype: 1 };
+  }
+  if (mode === 3) {
+    const out = new Float32Array(al);
+    const inner = al / bl;
+    for (let o = 0, p = 0; o < bl; o++) {
+      const bv = bd[o];
+      for (let i = 0; i < inner; i++, p++) out[p] = ad[p] / bv;
+    }
+    return { data: out, dims: a.dims.slice(), dtype: 1 };
+  }
+  if (mode === 5) {
+    const out = new Float32Array(al);
+    for (let o = 0; o < al; o += bl) {
+      for (let i = 0; i < bl; i++) out[o + i] = ad[o + i] / bd[i];
+    }
+    return { data: out, dims: a.dims.slice(), dtype: 1 };
+  }
+  return binaryOp(a, b, (x, y) => x / y);
+}
+
 function binaryOp(
   a: InternalTensor,
   b: InternalTensor,
@@ -535,6 +859,193 @@ function buildPinnedPlan(graph: OnnxGraph): PinnedWasmPlan | null {
   return { arena, raw, trans2D };
 }
 
+interface CompiledGraph {
+  initializers: Map<string, InternalTensor>;
+  nodes: OnnxNode[];
+  outputs: string[];
+  freeAfterNode: string[][];
+}
+
+/**
+ * 会话创建期静态图优化：
+ * 1) 融合 Sigmoid(x) -> Mul(x, sig) 为单算子 SiLU，消除 42 次中间分配与双遍读写；
+ * 2) 跳过已被 Wasm pinTransposed2D 折叠的 2D 常量权重 Transpose；
+ * 3) 计算中间张量最后使用节点，推理期按节点及时释放死张量降低 GC 压力；
+ * 4) 释放仅被 Wasm 静态区消费的大权重 JS 副本，回收约 29 MB RSS。
+ */
+function compileGraph(graph: OnnxGraph, plan: PinnedWasmPlan | null): CompiledGraph {
+  const outputSet = new Set(graph.outputs);
+  const useCount = new Map<string, number>();
+  for (const node of graph.nodes) {
+    for (const inp of node.inputs) {
+      if (inp) useCount.set(inp, (useCount.get(inp) ?? 0) + 1);
+    }
+  }
+  for (const out of graph.outputs) useCount.set(out, (useCount.get(out) ?? 0) + 1);
+
+  // 1) 融合单消费者 Sigmoid(x) -> Mul(x, y) / Mul(y, x) 为 SiLU
+  const sigmoidInput = new Map<string, { x: string; nodeIdx: number }>();
+  const skipIdx = new Set<number>();
+  const fusedNodes: OnnxNode[] = [];
+  for (let i = 0; i < graph.nodes.length; i++) {
+    const node = graph.nodes[i];
+    if (node.op === 'Sigmoid' && node.inputs.length === 1 && node.outputs.length === 1) {
+      const outName = node.outputs[0];
+      if ((useCount.get(outName) ?? 0) === 1 && !outputSet.has(outName)) {
+        sigmoidInput.set(outName, { x: node.inputs[0], nodeIdx: i });
+      }
+    }
+  }
+  const replaceMul = new Map<number, OnnxNode>();
+  for (let i = 0; i < graph.nodes.length; i++) {
+    const node = graph.nodes[i];
+    if (node.op === 'Mul' && node.inputs.length === 2) {
+      const [a, b] = node.inputs;
+      const sigB = sigmoidInput.get(b);
+      if (sigB && sigB.x === a) {
+        skipIdx.add(sigB.nodeIdx);
+        replaceMul.set(i, { op: 'SiLU', inputs: [a], outputs: node.outputs, attrs: {} });
+        continue;
+      }
+      const sigA = sigmoidInput.get(a);
+      if (sigA && sigA.x === b) {
+        skipIdx.add(sigA.nodeIdx);
+        replaceMul.set(i, { op: 'SiLU', inputs: [b], outputs: node.outputs, attrs: {} });
+      }
+    }
+  }
+  for (let i = 0; i < graph.nodes.length; i++) {
+    if (skipIdx.has(i)) continue;
+    fusedNodes.push(replaceMul.get(i) ?? graph.nodes[i]);
+  }
+
+  // 2) 若 Wasm plan 已折叠 2D 常量 Transpose 且其所有消费者均走 pinned MatMul/Gemm，跳过运行时转置
+  const nodeList: OnnxNode[] = [];
+  if (plan) {
+    const consumers = new Map<string, OnnxNode[]>();
+    for (const node of fusedNodes) {
+      for (const inp of node.inputs) {
+        if (!inp) continue;
+        let arr = consumers.get(inp);
+        if (!arr) {
+          arr = [];
+          consumers.set(inp, arr);
+        }
+        arr.push(node);
+      }
+    }
+    const isPinnedB = (node: OnnxNode, name: string): boolean => {
+      if (node.inputs[1] !== name) return false;
+      if (node.op === 'MatMul') return true;
+      if (node.op === 'Gemm') {
+        const transA = (node.attrs.transA?.i ?? 0) !== 0;
+        const transB = (node.attrs.transB?.i ?? 0) !== 0;
+        const alpha = node.attrs.alpha?.f ?? 1;
+        return !transA && !transB && alpha === 1;
+      }
+      return false;
+    };
+    for (const node of fusedNodes) {
+      if (
+        node.op === 'Transpose' &&
+        node.inputs.length === 1 &&
+        node.outputs.length === 1 &&
+        plan.trans2D.has(node.outputs[0]) &&
+        !outputSet.has(node.outputs[0])
+      ) {
+        const srcT = graph.initializers.get(node.inputs[0]);
+        const outName = node.outputs[0];
+        const cons = consumers.get(outName) ?? [];
+        if (
+          srcT &&
+          srcT.dims.length === 2 &&
+          cons.length > 0 &&
+          cons.every((c) => isPinnedB(c, outName) && (c.op !== 'Gemm' || srcT.dims[0] * srcT.dims[1] >= 2048))
+        ) {
+          // 插入零字节维度占位，跳过推理期 JS 转置
+          graph.initializers.set(outName, { data: EMPTY_F32, dims: [srcT.dims[1], srcT.dims[0]], dtype: 1 });
+          continue;
+        }
+      }
+      nodeList.push(node);
+    }
+
+    // 4) 释放仅被 Wasm 固定算子消费的 JS 常量权重数组（回收 ~29MB 重复堆内存）
+    const finalConsumers = new Map<string, OnnxNode[]>();
+    for (const node of nodeList) {
+      for (const inp of node.inputs) {
+        if (!inp) continue;
+        let arr = finalConsumers.get(inp);
+        if (!arr) {
+          arr = [];
+          finalConsumers.set(inp, arr);
+        }
+        arr.push(node);
+      }
+    }
+    for (const [name, tensor] of graph.initializers) {
+      if (tensor.data.length < 256 || outputSet.has(name)) continue;
+      const cons = finalConsumers.get(name);
+      if (!cons || cons.length === 0) {
+        // 如原 2D Transpose 已被折叠跳过，src 已无直接消费者（已固定在 plan.raw）
+        if (plan.raw.has(name) || plan.trans2D.has(name)) {
+          tensor.data = EMPTY_F32;
+        }
+        continue;
+      }
+      let allPinned = true;
+      for (const c of cons) {
+        if (c.op === 'MatMul' && c.inputs[1] === name && tensor.dims.length === 2 && plan.trans2D.has(name)) {
+          continue;
+        }
+        if (c.op === 'Gemm' && c.inputs[1] === name && tensor.dims.length === 2) {
+          const transA = (c.attrs.transA?.i ?? 0) !== 0;
+          const transB = (c.attrs.transB?.i ?? 0) !== 0;
+          const alpha = c.attrs.alpha?.f ?? 1;
+          const hasPtr = transB ? plan.raw.has(name) : plan.trans2D.has(name);
+          if (!transA && alpha === 1 && hasPtr && tensor.dims[0] * tensor.dims[1] >= 2048) continue;
+        }
+        if (c.op === 'Conv' && c.inputs[1] === name && tensor.dims.length === 3 && plan.raw.has(name)) {
+          const K = tensor.dims[2];
+          const stride = c.attrs.strides?.ints?.[0] ?? 1;
+          const dilation = c.attrs.dilations?.ints?.[0] ?? 1;
+          const padL = c.attrs.pads?.ints?.[0] ?? 0;
+          const padR = c.attrs.pads?.ints?.[1] ?? padL;
+          if (K === 3 && stride === 1 && dilation === 1 && padL === 1 && padR === 1 && tensor.dims[0] * tensor.dims[1] * 27 >= 16384) {
+            continue;
+          }
+        }
+        allPinned = false;
+        break;
+      }
+      if (allPinned) tensor.data = EMPTY_F32;
+    }
+  } else {
+    nodeList.push(...fusedNodes);
+  }
+
+  // 3) 计算每个中间张量的最后使用节点索引，推理期即时删除死引用减轻 GC
+  const lastUse = new Map<string, number>();
+  for (let i = 0; i < nodeList.length; i++) {
+    for (const inp of nodeList[i].inputs) {
+      if (inp && !graph.initializers.has(inp) && !outputSet.has(inp)) {
+        lastUse.set(inp, i);
+      }
+    }
+  }
+  const freeAfterNode: string[][] = Array.from({ length: nodeList.length }, () => []);
+  for (const [name, idx] of lastUse) {
+    freeAfterNode[idx].push(name);
+  }
+
+  return {
+    initializers: graph.initializers,
+    nodes: nodeList,
+    outputs: graph.outputs,
+    freeAfterNode,
+  };
+}
+
 function conv1dOp(
   x: InternalTensor,
   w: InternalTensor,
@@ -555,8 +1066,10 @@ function conv1dOp(
   const Lout = Math.floor((Lin + padL + padR - dilation * (K - 1) - 1) / stride + 1);
   const out = new Float32Array(N * Cout * Lout);
   const xd = x.data;
-  const wd = w.data;
-  const bd = b ? b.data : null;
+  const wPtr = plan && wName ? (plan.raw.get(wName) ?? -1) : -1;
+  const bPtr = plan && bName ? (plan.raw.get(bName) ?? -1) : -1;
+  const wd = w.data.length > 0 ? w.data : (plan && wPtr >= 0 ? plan.arena.readPinned(wPtr, Cout * wCin * K) : w.data);
+  const bd = b ? (b.data.length > 0 ? b.data : (plan && bPtr >= 0 ? plan.arena.readPinned(bPtr, Cout) : b.data)) : null;
 
   if (K === 1 && stride === 1 && padL === 0 && Lin === 9) {
     for (let n = 0; n < N; n++) {
@@ -583,8 +1096,6 @@ function conv1dOp(
   }
 
   const simd = getWasmSimdKernel();
-  const wPtr = plan && wName ? (plan.raw.get(wName) ?? -1) : -1;
-  const bPtr = plan && bName ? (plan.raw.get(bName) ?? -1) : -1;
   if (K === 3 && stride === 1 && dilation === 1 && padL === 1 && padR === 1 && Lin === 9) {
     // 零拷贝全 Wasm 路径：im2col + 4-row SIMD128 sgemm_nt + 转置加偏置全程留在 Wasm 线性内存中！
     if (plan && wPtr >= 0 && (!b || bPtr >= 0) && N * Cout * Cin * 27 >= 16384) {
@@ -905,9 +1416,42 @@ function reduceMeanOp(x: InternalTensor, axesInput: InternalTensor | null, attrs
     }
   }
   const out = new Float32Array(totalSize(outDims));
+  const xd = x.data;
+  const inv = 1 / reduceCount;
+
+  // 单轴快速路径：末轴连续规约 / 任意单轴三层无除法循环
+  if (axes.size === 1) {
+    const axis = axes.values().next().value as number;
+    const dim = x.dims[axis];
+    if (axis === rank - 1) {
+      const outer = xd.length / dim;
+      for (let o = 0; o < outer; o++) {
+        let sum = 0;
+        const base = o * dim;
+        for (let i = 0; i < dim; i++) sum += xd[base + i];
+        out[o] = sum * inv;
+      }
+      return { data: out, dims: outDims, dtype: 1 };
+    }
+    let outer = 1;
+    for (let i = 0; i < axis; i++) outer *= x.dims[i];
+    let inner = 1;
+    for (let i = axis + 1; i < rank; i++) inner *= x.dims[i];
+    const outerStride = dim * inner;
+    for (let o = 0; o < outer; o++) {
+      const oBase = o * inner;
+      const xOuter = o * outerStride;
+      for (let d = 0; d < dim; d++) {
+        const xBase = xOuter + d * inner;
+        for (let k = 0; k < inner; k++) out[oBase + k] += xd[xBase + k];
+      }
+      for (let k = 0; k < inner; k++) out[oBase + k] *= inv;
+    }
+    return { data: out, dims: outDims, dtype: 1 };
+  }
+
   const sx = stridesFor(x.dims);
   const sr = stridesFor(reducedDims);
-  const xd = x.data;
   for (let idx = 0; idx < xd.length; idx++) {
     let rem = idx;
     let oi = 0;
@@ -918,7 +1462,6 @@ function reduceMeanOp(x: InternalTensor, axesInput: InternalTensor | null, attrs
     }
     out[oi] += xd[idx];
   }
-  const inv = 1 / reduceCount;
   for (let i = 0; i < out.length; i++) out[i] *= inv;
   return { data: out, dims: outDims, dtype: 1 };
 }
@@ -928,9 +1471,72 @@ function transposeOp(x: InternalTensor, attrs: Record<string, OnnxAttr>): Intern
   const perm = attrs.perm?.ints ?? Array.from({ length: rank }, (_, i) => rank - 1 - i);
   const outDims = perm.map((p) => x.dims[p]);
   const out = new Float32Array(x.data.length);
+  const xd = x.data;
+
+  // 高频 2D/3D/4D 转置快速路径（消除通用步长除法循环）
+  if (rank === 2 && perm[0] === 1 && perm[1] === 0) {
+    const [R, C] = x.dims;
+    for (let r = 0; r < R; r++) {
+      const rOff = r * C;
+      for (let c = 0; c < C; c++) out[c * R + r] = xd[rOff + c];
+    }
+    return { data: out, dims: outDims, dtype: x.dtype };
+  }
+  if (rank === 3) {
+    const [D0, D1, D2] = x.dims;
+    if (perm[0] === 0 && perm[1] === 2 && perm[2] === 1) {
+      const plane = D1 * D2;
+      for (let i0 = 0; i0 < D0; i0++) {
+        const base = i0 * plane;
+        for (let i1 = 0; i1 < D1; i1++) {
+          const srcRow = base + i1 * D2;
+          for (let i2 = 0; i2 < D2; i2++) out[base + i2 * D1 + i1] = xd[srcRow + i2];
+        }
+      }
+      return { data: out, dims: outDims, dtype: x.dtype };
+    }
+    if (perm[0] === 1 && perm[1] === 0 && perm[2] === 2) {
+      for (let i0 = 0; i0 < D0; i0++) {
+        for (let i1 = 0; i1 < D1; i1++) {
+          const srcOff = (i0 * D1 + i1) * D2;
+          const dstOff = (i1 * D0 + i0) * D2;
+          out.set(xd.subarray(srcOff, srcOff + D2), dstOff);
+        }
+      }
+      return { data: out, dims: outDims, dtype: x.dtype };
+    }
+  }
+  if (rank === 4) {
+    const [D0, D1, D2, D3] = x.dims;
+    if (perm[0] === 0 && perm[1] === 2 && perm[2] === 1 && perm[3] === 3) {
+      for (let i0 = 0; i0 < D0; i0++) {
+        const b0 = i0 * D1 * D2 * D3;
+        for (let i1 = 0; i1 < D1; i1++) {
+          for (let i2 = 0; i2 < D2; i2++) {
+            const srcOff = b0 + (i1 * D2 + i2) * D3;
+            const dstOff = b0 + (i2 * D1 + i1) * D3;
+            for (let i3 = 0; i3 < D3; i3++) out[dstOff + i3] = xd[srcOff + i3];
+          }
+        }
+      }
+      return { data: out, dims: outDims, dtype: x.dtype };
+    }
+    if (perm[0] === 0 && perm[1] === 1 && perm[2] === 3 && perm[3] === 2) {
+      const plane = D2 * D3;
+      const outer = D0 * D1;
+      for (let o = 0; o < outer; o++) {
+        const base = o * plane;
+        for (let i2 = 0; i2 < D2; i2++) {
+          const srcRow = base + i2 * D3;
+          for (let i3 = 0; i3 < D3; i3++) out[base + i3 * D2 + i2] = xd[srcRow + i3];
+        }
+      }
+      return { data: out, dims: outDims, dtype: x.dtype };
+    }
+  }
+
   const sx = stridesFor(x.dims);
   const so = stridesFor(outDims);
-  const xd = x.data;
   for (let oi = 0; oi < out.length; oi++) {
     let rem = oi;
     let xi = 0;
@@ -1104,22 +1710,28 @@ function layerNormOp(
 }
 
 function executeGraph(
-  graph: OnnxGraph,
+  graph: CompiledGraph,
   feeds: Record<string, PureOnnxTensor>,
   plan: PinnedWasmPlan | null = null,
 ): Record<string, PureOnnxTensor> {
-  const values = new Map<string, InternalTensor>(graph.initializers);
+  const values = new Map<string, InternalTensor>();
+  const feedNames = new Set<string>();
   for (const [name, tensor] of Object.entries(feeds)) {
     values.set(name, { data: tensor.data, dims: tensor.dims.slice(), dtype: 1 });
+    feedNames.add(name);
   }
+  const initializers = graph.initializers;
   const get = (name: string): InternalTensor => {
-    const t = values.get(name);
+    const t = values.get(name) ?? initializers.get(name);
     if (!t) throw new Error(`找不到 ONNX 张量: ${name}`);
     return t;
   };
-  const opt = (name?: string): InternalTensor | null => (name ? (values.get(name) ?? null) : null);
+  const opt = (name?: string): InternalTensor | null => (name ? (values.get(name) ?? initializers.get(name) ?? null) : null);
 
-  for (const node of graph.nodes) {
+  const nodes = graph.nodes;
+  const freeAfterNode = graph.freeAfterNode;
+  for (let nodeIdx = 0; nodeIdx < nodes.length; nodeIdx++) {
+    const node = nodes[nodeIdx];
     let result: InternalTensor;
     switch (node.op) {
       case 'Constant':
@@ -1175,17 +1787,29 @@ function executeGraph(
         result = matmulOp(get(node.inputs[0]), get(node.inputs[1]), plan, node.inputs[1]);
         break;
       case 'Add':
-        result = binaryOp(get(node.inputs[0]), get(node.inputs[1]), (a, b) => a + b);
+        result = addOp(get(node.inputs[0]), get(node.inputs[1]));
         break;
       case 'Sub':
-        result = binaryOp(get(node.inputs[0]), get(node.inputs[1]), (a, b) => a - b);
+        result = subOp(get(node.inputs[0]), get(node.inputs[1]));
         break;
       case 'Mul':
-        result = binaryOp(get(node.inputs[0]), get(node.inputs[1]), (a, b) => a * b);
+        result = mulOp(get(node.inputs[0]), get(node.inputs[1]));
         break;
       case 'Div':
-        result = binaryOp(get(node.inputs[0]), get(node.inputs[1]), (a, b) => a / b);
+        result = divOp(get(node.inputs[0]), get(node.inputs[1]));
         break;
+      case 'SiLU': {
+        const x = get(node.inputs[0]);
+        const xd = x.data;
+        const len = xd.length;
+        const out = new Float32Array(len);
+        for (let i = 0; i < len; i++) {
+          const v = xd[i];
+          out[i] = v / (1 + Math.exp(-v));
+        }
+        result = { data: out, dims: x.dims.slice(), dtype: 1 };
+        break;
+      }
       case 'Pow':
         result = binaryOp(get(node.inputs[0]), get(node.inputs[1]), (a, b) => Math.pow(a, b));
         break;
@@ -1442,12 +2066,18 @@ function executeGraph(
         throw new Error(`纯 TS ONNX 运行时不支持的算子: ${node.op}`);
     }
     values.set(node.outputs[0], result);
+    const toFree = freeAfterNode[nodeIdx];
+    for (let f = 0; f < toFree.length; f++) values.delete(toFree[f]);
   }
 
   const out: Record<string, PureOnnxTensor> = {};
+  const usedData = new Set<Float32Array>();
   for (const name of graph.outputs) {
     const t = get(name);
-    out[name] = new PureOnnxTensor('float32', new Float32Array(t.data), t.dims);
+    const mustCopy = feedNames.has(name) || initializers.has(name) || usedData.has(t.data);
+    const data = mustCopy ? new Float32Array(t.data) : t.data;
+    usedData.add(data);
+    out[name] = new PureOnnxTensor('float32', data, t.dims);
   }
   return out;
 }
@@ -1460,12 +2090,13 @@ export function createPureOnnxRuntime(): Runtime<PureOnnxTensor> {
       async create(bytes: Uint8Array) {
         const graph = parseOnnxModel(bytes);
         let plan = buildPinnedPlan(graph);
+        const compiled = compileGraph(graph, plan);
         return {
           async run(feeds: Record<string, PureOnnxTensor>) {
-            return executeGraph(graph, feeds, plan);
+            return executeGraph(compiled, feeds, plan);
           },
           async release() {
-            graph.initializers.clear();
+            compiled.initializers.clear();
             if (plan) {
               plan.raw.clear();
               plan.trans2D.clear();

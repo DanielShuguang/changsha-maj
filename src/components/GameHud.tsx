@@ -132,6 +132,7 @@ interface GameHudProps {
   onToggleVirtualLandscape?: () => void;
   connectionStatus?: { state: 'connected' | 'reconnecting' | 'reconnected'; attempt: number };
   onManualReconnect?: () => void;
+  onShowNameplatesChange?: (visible: boolean) => void;
 }
 
 const FIGHT_MOVES: { id: FightMoveId; label: string; desc: string; seatOnly?: boolean }[] = [
@@ -240,12 +241,15 @@ function useTurnClock(
   durationSec: number,
   active: boolean,
   clockOffsetMs: number,
+  trackProgress = false,
 ) {
   const read = () => {
     const raw = Math.max(0, deadline - (Date.now() + clockOffsetMs));
     const clampedMs = Math.min(Math.max(1000, durationSec * 1000), raw);
     const sec = Math.ceil(clampedMs / 1000);
-    const progress = Math.round(Math.min(1, clampedMs / Math.max(1000, durationSec * 1000)) * 40) / 40;
+    const progress = trackProgress
+      ? Math.round(Math.min(1, clampedMs / Math.max(1000, durationSec * 1000)) * 40) / 40
+      : 0;
     return { sec, progress, urgent: sec <= 5 && sec > 0 };
   };
   const [clock, setClock] = useState(read);
@@ -255,14 +259,16 @@ function useTurnClock(
     const id = window.setInterval(() => {
       const next = read();
       setClock((prev) =>
-        prev.sec === next.sec && prev.progress === next.progress && prev.urgent === next.urgent
+        prev.sec === next.sec &&
+        (!trackProgress || prev.progress === next.progress) &&
+        prev.urgent === next.urgent
           ? prev
           : next,
       );
-    }, 320);
+    }, trackProgress ? 320 : 400);
     return () => clearInterval(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [deadline, durationSec, active, clockOffsetMs]);
+  }, [deadline, durationSec, active, clockOffsetMs, trackProgress]);
   return clock;
 }
 
@@ -294,7 +300,7 @@ const SeatCountdownRing: React.FC<{
   durationSec: number;
   clockOffsetMs: number;
 }> = ({ deadline, durationSec, clockOffsetMs }) => {
-  const { sec, progress, urgent } = useTurnClock(deadline, durationSec, true, clockOffsetMs);
+  const { sec, progress, urgent } = useTurnClock(deadline, durationSec, true, clockOffsetMs, true);
   if (sec <= 0) return null;
   const ringR = 14;
   const ringC = 2 * Math.PI * ringR;
@@ -362,7 +368,7 @@ const DiscardCountdownPill: React.FC<{
   durationSec: number;
   clockOffsetMs: number;
 }> = ({ deadline, durationSec, clockOffsetMs }) => {
-  const { sec, progress, urgent } = useTurnClock(deadline, durationSec, true, clockOffsetMs);
+  const { sec, progress, urgent } = useTurnClock(deadline, durationSec, true, clockOffsetMs, true);
   if (sec <= 0) return null;
   return (
     <div
@@ -765,6 +771,7 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
   onToggleFullscreen,
   connectionStatus,
   onManualReconnect,
+  onShowNameplatesChange,
 }) => {
   const [discard, setDiscard] = useState<RoomStateSnapshot['lastDiscard']>(null);
   const [visibleAnimId, setVisibleAnimId] = useState<number | null>(null);
@@ -857,10 +864,28 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
   const [showTingPopover, setShowTingPopover] = useState(false);
   const [showGearMenu, setShowGearMenu] = useState(false);
   const [show25dNameplates, setShow25dNameplates] = useState(false);
+  const [pendingSpectatorSeat, setPendingSpectatorSeat] = useState<number | null>(null);
   const [copiedRoom, setCopiedRoom] = useState(false);
   const [copyFallbackText, setCopyFallbackText] = useState<string | null>(null);
 
+  useEffect(() => {
+    setPendingSpectatorSeat(null);
+  }, [room.viewerSeat, room.viewerRole, room.roomCode]);
+
+  const handleWatchSeatClick = useCallback(
+    (seat: number) => {
+      if (seat === room.viewerSeat && room.viewerRole === 'spectator') return;
+      setPendingSpectatorSeat(seat);
+      onSelectSpectatorSeat(seat);
+    },
+    [room.viewerSeat, room.viewerRole, onSelectSpectatorSeat],
+  );
+
   const showNameplates = cameraPreset !== 'table25d' || show25dNameplates;
+
+  useEffect(() => {
+    onShowNameplatesChange?.(showNameplates);
+  }, [onShowNameplatesChange, showNameplates]);
 
   useEffect(() => {
     if (dismissPopoversSeq <= 0) return;
@@ -966,9 +991,8 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
   const gangPlayer = gang && room.players[gang.seat];
   const revealed = hasKaiShaiReveal ? myPlayer!.gangRevealTiles! : gang?.gangTiles ?? [];
 
-  // 听牌辅助：14 张自由出牌阶段枚举全部「打哪张可听牌」，13 张/锁听阶段计算当前听口
-  const { currentTingList, discardTingOptions, discardTingMap } = useMemo(() => {
-    const emptyMap = new Map<TileCode, DiscardTingOption>();
+  // 听牌辅助两级缓存：先按本人手牌/副露/卡摸签名计算听口结构，再按公开可见牌轻量扣减余张（对手每次摸打不再重跑 378 次 evaluateHu）
+  const myHandTingSig = useMemo(() => {
     if (
       !showTingHelper ||
       room.phase !== 'playing' ||
@@ -976,56 +1000,107 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
       !myPlayer?.hand ||
       hasKaiShaiReveal
     ) {
-      return { currentTingList: [], discardTingOptions: [], discardTingMap: emptyMap };
+      return '';
     }
+    const locked = myPlayer.mustDiscardDrawnTile || myPlayer.isKaiShaiLocked ? 1 : 0;
+    const meldsSig = myPlayer.melds.map((m) => `${m.type}:${m.tiles.join(',')}`).join('|');
+    return [
+      myPlayer.hand.join(','),
+      myPlayer.drawnTile ?? -1,
+      meldsSig,
+      room.settings.kamoMode ? 1 : 0,
+      isMyDiscardTurn ? 1 : 0,
+      locked,
+      room.mySelfActions?.canHu ? 1 : 0,
+    ].join('#');
+  }, [
+    showTingHelper,
+    room.phase,
+    room.viewerRole,
+    myPlayer?.hand,
+    myPlayer?.drawnTile,
+    myPlayer?.melds,
+    myPlayer?.mustDiscardDrawnTile,
+    myPlayer?.isKaiShaiLocked,
+    room.settings.kamoMode,
+    isMyDiscardTurn,
+    room.mySelfActions?.canHu,
+    hasKaiShaiReveal,
+  ]);
 
-    const visible: TileCode[] = [];
-    for (const p of room.players) {
-      visible.push(...p.discards, ...(p.gangRevealTiles ?? []));
-      if (p.seatIndex !== myPlayer.seatIndex && p.qishouRevealTiles?.length) {
-        visible.push(...p.qishouRevealTiles);
-      }
-      for (const m of p.melds) visible.push(...m.tiles);
+  const baseTingCalc = useMemo(() => {
+    if (!myHandTingSig || !myPlayer?.hand) {
+      return { baseWaits: [] as ReturnType<typeof calculateTingInfo>, baseDiscardOpts: [] as DiscardTingOption[] };
     }
-
     const baseHand = [...myPlayer.hand];
     const fullHand = myPlayer.drawnTile !== null ? [...baseHand, myPlayer.drawnTile] : baseHand;
     const lockedHand = Boolean(myPlayer.mustDiscardDrawnTile || myPlayer.isKaiShaiLocked);
+    if (isMyDiscardTurn && !lockedHand && !room.mySelfActions?.canHu && fullHand.length % 3 === 2) {
+      return {
+        baseWaits: [],
+        baseDiscardOpts: calculateDiscardTingOptions(fullHand, myPlayer.melds, [], room.settings.kamoMode),
+      };
+    }
+    if (baseHand.length % 3 === 1 && (lockedHand || fullHand.length % 3 === 1)) {
+      return {
+        baseWaits: calculateTingInfo(baseHand, myPlayer.melds, [], room.settings.kamoMode),
+        baseDiscardOpts: [],
+      };
+    }
+    return { baseWaits: [], baseDiscardOpts: [] };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [myHandTingSig]);
 
-    if (
-      isMyDiscardTurn &&
-      !lockedHand &&
-      !room.mySelfActions?.canHu &&
-      fullHand.length % 3 === 2
-    ) {
-      const options = calculateDiscardTingOptions(
-        fullHand,
-        myPlayer.melds,
-        visible,
-        room.settings.kamoMode,
-      );
+  const visibleCountsSig = useMemo(() => {
+    if (baseTingCalc.baseWaits.length === 0 && baseTingCalc.baseDiscardOpts.length === 0) return '';
+    const counts = new Uint8Array(27);
+    const mySeatIdx = myPlayer?.seatIndex ?? -1;
+    for (const p of room.players) {
+      for (const d of p.discards) if (d >= 0 && d < 27) counts[d]++;
+      if (p.gangRevealTiles) for (const g of p.gangRevealTiles) if (g >= 0 && g < 27) counts[g]++;
+      if (p.seatIndex !== mySeatIdx && p.qishouRevealTiles) {
+        for (const q of p.qishouRevealTiles) if (q >= 0 && q < 27) counts[q]++;
+      }
+      for (const m of p.melds) {
+        for (const mt of m.tiles) if (mt >= 0 && mt < 27) counts[mt]++;
+      }
+    }
+    return counts.join(',');
+  }, [baseTingCalc, room.players, myPlayer?.seatIndex]);
+
+  const { currentTingList, discardTingOptions, discardTingMap } = useMemo(() => {
+    const emptyMap = new Map<TileCode, DiscardTingOption>();
+    if (!visibleCountsSig) {
+      return { currentTingList: [], discardTingOptions: [], discardTingMap: emptyMap };
+    }
+    const vis = visibleCountsSig.split(',').map(Number);
+
+    if (baseTingCalc.baseDiscardOpts.length > 0) {
+      const options: DiscardTingOption[] = baseTingCalc.baseDiscardOpts.map((opt) => {
+        let totalRemaining = 0;
+        const waits = opt.waits.map((w) => {
+          const rem = Math.max(0, w.remaining - (vis[w.tile] ?? 0));
+          totalRemaining += rem;
+          return { ...w, remaining: rem };
+        });
+        return { ...opt, waits, totalRemaining };
+      });
+      options.sort((a, b) => b.totalRemaining - a.totalRemaining || b.waits.length - a.waits.length);
       const map = new Map<TileCode, DiscardTingOption>();
       for (const opt of options) map.set(opt.discardTile, opt);
       return { currentTingList: [], discardTingOptions: options, discardTingMap: map };
     }
 
-    if (baseHand.length % 3 === 1 && (lockedHand || fullHand.length % 3 === 1)) {
-      const waits = calculateTingInfo(baseHand, myPlayer.melds, visible, room.settings.kamoMode);
+    if (baseTingCalc.baseWaits.length > 0) {
+      const waits = baseTingCalc.baseWaits.map((w) => ({
+        ...w,
+        remaining: Math.max(0, w.remaining - (vis[w.tile] ?? 0)),
+      }));
       return { currentTingList: waits, discardTingOptions: [], discardTingMap: emptyMap };
     }
 
     return { currentTingList: [], discardTingOptions: [], discardTingMap: emptyMap };
-  }, [
-    showTingHelper,
-    room.phase,
-    room.viewerRole,
-    room.players,
-    room.settings.kamoMode,
-    room.mySelfActions?.canHu,
-    myPlayer,
-    isMyDiscardTurn,
-    hasKaiShaiReveal,
-  ]);
+  }, [baseTingCalc, visibleCountsSig]);
 
   const isCurrentTingMode = currentTingList.length > 0;
   const hasTingMarkers = discardTingOptions.length > 0;
@@ -1038,14 +1113,13 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
   );
   const bestDiscardRemaining = discardTingOptions[0]?.totalRemaining ?? 0;
 
+  // 仅点击选中手牌时弹出底部余张/听口浮卡，避免鼠标扫过手牌时反复闪烁遮挡摸牌与副露
   const focusedTileCode = useMemo<TileCode | null>(() => {
-    if (!myPlayer?.hand) return null;
-    const focusKey = selectedHandKey ?? hoveredHandKey;
-    if (!focusKey) return null;
-    if (focusKey === 'drawn') return myPlayer.drawnTile;
-    if (focusKey.startsWith('h:')) return myPlayer.hand[Number(focusKey.slice(2))] ?? null;
+    if (!myPlayer?.hand || !selectedHandKey) return null;
+    if (selectedHandKey === 'drawn') return myPlayer.drawnTile;
+    if (selectedHandKey.startsWith('h:')) return myPlayer.hand[Number(selectedHandKey.slice(2))] ?? null;
     return null;
-  }, [myPlayer, selectedHandKey, hoveredHandKey]);
+  }, [myPlayer?.hand, myPlayer?.drawnTile, selectedHandKey]);
 
   const activeDiscardOption = useMemo(() => {
     if (!hasTingMarkers || focusedTileCode === null) return null;
@@ -1375,18 +1449,38 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
                   )}
 
                   {room.viewerRole === 'player' && aiAssistAllowed && (
-                    <button
-                      type="button"
-                      onClick={onToggleTrainingMode}
-                      className={`inline-flex items-center justify-center gap-1.5 rounded-lg border px-2 py-1.5 text-xs font-bold transition-colors ${
-                        trainingMode
-                          ? 'border-[#6ad0a4]/75 bg-[#163f2e]/95 text-[#bff8de]'
-                          : 'border-[#4a3220] bg-[#24160e] text-[#dfd0b8] hover:border-[#dfc070]/60'
-                      }`}
-                    >
-                      <Lightbulb className="h-3.5 w-3.5" />
-                      <span>AI 训练</span>
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        onClick={onToggleTrainingMode}
+                        className={`inline-flex items-center justify-center gap-1.5 rounded-lg border px-2 py-1.5 text-xs font-bold transition-colors ${
+                          trainingMode
+                            ? 'border-[#6ad0a4]/75 bg-[#163f2e]/95 text-[#bff8de]'
+                            : 'border-[#4a3220] bg-[#24160e] text-[#dfd0b8] hover:border-[#dfc070]/60'
+                        }`}
+                      >
+                        <Lightbulb className="h-3.5 w-3.5" />
+                        <span>AI 训练</span>
+                      </button>
+                      {room.phase === 'playing' && (
+                        <button
+                          type="button"
+                          disabled={tileRadarLoading}
+                          onClick={() => {
+                            setShowGearMenu(false);
+                            void handleRequestTileRadar();
+                          }}
+                          className={`inline-flex items-center justify-center gap-1.5 rounded-lg border px-2 py-1.5 text-xs font-semibold transition-colors disabled:opacity-60 ${
+                            activeTileRadar
+                              ? 'border-[#7cc4ff] bg-[#164166] text-[#e6f5ff]'
+                              : 'border-[#4a3220] bg-[#24160e] text-[#b8dffb] hover:border-[#7cc4ff]/70'
+                          }`}
+                        >
+                          <Activity className="h-3.5 w-3.5" />
+                          <span>读牌雷达</span>
+                        </button>
+                      )}
+                    </>
                   )}
 
                   {onToggleFullscreen && (
@@ -1726,27 +1820,29 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
               return (
                 <div
                   key={`qishou_reveal_${p.seatIndex}`}
-                  className="th-panel th-animate-callout pointer-events-none flex max-w-[92vw] flex-wrap items-center justify-center gap-2 rounded-xl border-[#e4c26b]/70 bg-[#1b110a]/88 px-3 py-1.5 shadow-lg max-sm:gap-1.5 max-sm:px-2 max-sm:py-1"
+                  className="th-panel th-animate-callout pointer-events-none flex max-w-[92vw] flex-wrap items-center justify-center gap-2 rounded-xl border-[#e4c26b]/70 bg-[#1b110a]/88 px-2.5 py-1 shadow-lg max-sm:gap-1.5 max-sm:px-2"
                 >
                   <div className="flex items-center gap-1.5 text-xs leading-tight max-sm:text-[10px]">
                     <span className="rounded bg-[#6b3c0e] px-1.5 py-0.5 font-bold text-[#ffe6a3]">
-                      {relLabel} · {p.catConfig.name}
+                      {showNameplates ? `${relLabel} · ${p.catConfig.name}` : relLabel}
                     </span>
                     <span className="font-display font-bold text-[#f4d27d]">{typeText}</span>
                     <span className="text-[10px] text-[#cbb697]">
-                      亮牌一回合（余{turnsLeft}手）
+                      亮牌（余{turnsLeft}手）
                     </span>
                   </div>
-                  <div className="flex flex-wrap items-center justify-center gap-0.5">
-                    {p.qishouRevealTiles!.map((tile, idx) => (
-                      <MahjongTile
-                        key={`qr_${p.seatIndex}_${tile}_${idx}`}
-                        code={tile}
-                        size="xs"
-                        backStyle={tileBackStyle}
-                      />
-                    ))}
-                  </div>
+                  {showNameplates && (
+                    <div className="flex flex-wrap items-center justify-center gap-0.5">
+                      {p.qishouRevealTiles!.map((tile, idx) => (
+                        <MahjongTile
+                          key={`qr_${p.seatIndex}_${tile}_${idx}`}
+                          code={tile}
+                          size="xs"
+                          backStyle={tileBackStyle}
+                        />
+                      ))}
+                    </div>
+                  )}
                 </div>
               );
             })}
@@ -2274,7 +2370,7 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
           )}
 
           <div className="pointer-events-auto flex max-w-full flex-wrap items-center justify-center gap-2.5 sm:gap-3 max-sm:gap-2 [@media(max-height:520px)]:gap-1.5">
-            {canRequestNNAdvice && (
+            {trainingMode && canRequestNNAdvice && (
               <button
                 type="button"
                 disabled={nnAdviceLoading}
@@ -2292,7 +2388,7 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
                 <span>{nnAdviceLoading ? '算牌中…' : 'AI 一选'}</span>
               </button>
             )}
-            {room.phase === 'playing' && room.viewerRole === 'player' && aiAssistAllowed && (
+            {trainingMode && room.phase === 'playing' && room.viewerRole === 'player' && aiAssistAllowed && (
               <button
                 type="button"
                 disabled={tileRadarLoading}
@@ -2440,7 +2536,7 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
               </>
             )}
 
-            {isMyDiscardTurn && !hasSpecialSelfActions && (
+            {!isActionSubmitted && isMyDiscardTurn && !hasSpecialSelfActions && (
               <DiscardCountdownPill
                 deadline={room.turnDeadline}
                 durationSec={room.turnDurationSec}
@@ -2870,7 +2966,8 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
                 </button>
               )}
 
-              {isMyDiscardTurn &&
+              {!isActionSubmitted &&
+                isMyDiscardTurn &&
                 !room.mySelfActions?.canHu &&
                 !myPlayer.mustDiscardDrawnTile &&
                 selectedHandKey &&
@@ -2884,6 +2981,7 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
                         code = myPlayer.hand![Number(selectedHandKey.slice(2))] ?? null;
                       }
                       if (code !== null) {
+                        setSubmittedTurnId(room.turnId);
                         triggerHaptic('action');
                         onSelectHandKey(null);
                         onDiscardTile(code);
@@ -2947,12 +3045,12 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
 
             <div className="flex items-center gap-1 rounded-lg bg-[#110b08] p-0.5">
               {room.players.map((p) => {
-                const active = room.viewerSeat === p.seatIndex;
+                const active = (pendingSpectatorSeat ?? room.viewerSeat) === p.seatIndex;
                 return (
                   <button
                     key={p.seatIndex}
                     type="button"
-                    onClick={() => onSelectSpectatorSeat(p.seatIndex)}
+                    onClick={() => handleWatchSeatClick(p.seatIndex)}
                     className={`rounded px-2 py-1 text-xs font-bold transition-colors whitespace-nowrap ${
                       active
                         ? 'bg-[#266d50] text-[#f0fff7]'

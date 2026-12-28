@@ -8,11 +8,11 @@ import {
   signOutFirebase,
 } from './services/firebaseProfile';
 import { api, createGameWebSocket, getAuthToken, setAuthToken } from './services/api';
-import {
+import type {
   MahjongSceneController,
-  type ProjectedCenterDialAnchor,
-  type ProjectedHandTileAnchor,
-  type ProjectedLabel,
+  ProjectedCenterDialAnchor,
+  ProjectedHandTileAnchor,
+  ProjectedLabel,
 } from './engine/mahjongSceneController';
 import { voiceManager } from './engine/VoiceManager';
 import { teahouseAudio } from './engine/audio';
@@ -249,10 +249,17 @@ export default function App() {
   const pendingSettingsRef = useRef<
     Array<{ requestId: string; patch: Partial<RoomSettings>; expiresAt: number }>
   >([]);
+  const settingsRef = useRef(settings);
+  const virtualLandscapeRef = useRef(virtualLandscape);
+  const backgroundCoveredRef = useRef(false);
+  const backgroundPausedRef = useRef(false);
+  const labelsEnabledRef = useRef(true);
 
   userRef.current = user;
   roomRef.current = roomState;
   selectedKeyRef.current = selectedHandKey;
+  settingsRef.current = settings;
+  virtualLandscapeRef.current = virtualLandscape;
 
   useEffect(() => {
     sceneRef.current?.setSelectedHandKey(selectedHandKey);
@@ -264,6 +271,11 @@ export default function App() {
 
   const handleTingMarkersChange = useCallback((active: boolean) => {
     sceneRef.current?.setTingMarkersVisible(active);
+  }, []);
+
+  const handleShowNameplatesChange = useCallback((visible: boolean) => {
+    labelsEnabledRef.current = visible;
+    sceneRef.current?.setLabelsEnabled(visible);
   }, []);
 
   const mySeatHandSig =
@@ -396,148 +408,168 @@ export default function App() {
     }
   }, [settings]);
 
-  // 仅初始化一次 3D WebGL 茶馆画布
+  // 异步动态加载 3D WebGL 茶馆画布，避免首屏登录/标题面板被 950KB Three.js 阻塞
   useEffect(() => {
-    if (!canvasMountRef.current) return;
-    const ctrl = new MahjongSceneController(canvasMountRef.current, {
-      onSelectHandTile: (index, _code, isDrawn) => {
-        setManagedMode(false);
-        const key = isDrawn ? 'drawn' : `h:${index}`;
-        setSelectedHandKey(key);
-      },
-      onCancelSelection: () => {
-        setSelectedHandKey(null);
-      },
-      onEmptyTableClick: () => {
-        setFightTarget(null);
-        setDismissPopoversSeq((n) => n + 1);
-      },
-      onDiscardHandTile: (code) => {
-        setManagedMode(false);
-        setSelectedHandKey(null);
-        sendWs({ type: 'game:discard', tile: code });
-      },
-      onClickOpponentCat: (serverSeat) => {
-        const rm = roomRef.current;
-        if (!rm) return;
-        if (rm.viewerRole === 'player' && serverSeat === rm.viewerSeat) return;
-        const p = rm.players[serverSeat];
-        if (!p) return;
-        // 等待开局时没有互动菜单，点猫直接丢纸团
-        if (rm.phase === 'lobby') {
-          sendWs({ type: 'fight:trigger', move: 'paper_ball', targetType: 'seat', targetId: String(serverSeat) });
-          return;
-        }
-        setFightTarget({ type: 'seat', id: String(serverSeat), name: p.catConfig.name });
-      },
-      onClickSpectatorCat: (specId) => {
-        const rm = roomRef.current;
-        const sp = rm?.spectators.find((s) => s.id === specId);
-        if (!sp) return;
-        setFightTarget({ type: 'spectator', id: sp.id, name: sp.catConfig.name });
-      },
-      onSpectatorMoveEmit: (x, z, rotY, jumping) => {
-        sendWs({ type: 'spectator:move', x, z, rotY, jumping });
-      },
-      onLabelsProjected: (nextLabels) => {
-        setLabels(nextLabels);
-      },
-      onHandTopProjected: (bottomPx) => {
-        setHandActionBottomPx(bottomPx);
-      },
-      onHandTilesProjected: (anchors) => {
-        setHandTileAnchors(anchors);
-      },
-      onCenterDialProjected: (anchor) => {
-        setCenterDialAnchor(anchor);
-      },
-      onHoverHandTile: (handKey) => {
-        setHoveredHandKey(handKey);
-      },
-      onCamera25dHeightChange: (height) => {
-        updateSettings({ camera25dHeight: height });
-      },
-    });
-    // 挂载后立刻同步一次初始本地设置
-    ctrl.setCameraPreset(settings.cameraPreset);
-    ctrl.setCamera25dHeight(settings.camera25dHeight);
-    ctrl.setTileBackStyle(settings.tileBackStyle);
-    ctrl.setHandScale(settings.handScale);
-    ctrl.setQuality(settings.quality);
-    ctrl.setSameTileHighlight(settings.sameTileHighlight);
-    ctrl.setAnimationsEnabled(settings.animationsEnabled);
-    sceneRef.current = ctrl;
+    const mountEl = canvasMountRef.current;
+    if (!mountEl) return;
+    let disposed = false;
+    let ctrl: MahjongSceneController | null = null;
 
-    // 仅在开发模式下暴露只读渲染统计和视觉回归挂载口（生产构建自动裁剪）
-    if (import.meta.env.DEV) {
-      const qaWindow = window as unknown as {
-        __YUELU_QA__?: {
-          getRenderStats: () => ReturnType<MahjongSceneController['getRenderStats']>;
-          injectState: (state: RoomStateSnapshot | null, mockUser?: UserProfile) => void;
-          disconnectLiveWs: () => void;
-          setCamera: (preset: CameraPreset) => void;
-          openSettings: (open: boolean) => void;
+    void import('./engine/mahjongSceneController').then(({ MahjongSceneController: SceneCtrl }) => {
+      if (disposed || !canvasMountRef.current) return;
+      ctrl = new SceneCtrl(canvasMountRef.current, {
+        onSelectHandTile: (index, _code, isDrawn) => {
+          setManagedMode(false);
+          const key = isDrawn ? 'drawn' : `h:${index}`;
+          setSelectedHandKey(key);
+        },
+        onCancelSelection: () => {
+          setSelectedHandKey(null);
+        },
+        onEmptyTableClick: () => {
+          setFightTarget(null);
+          setDismissPopoversSeq((n) => n + 1);
+        },
+        onDiscardHandTile: (code) => {
+          const reqId = sendWs({ type: 'game:discard', tile: code });
+          if (!reqId) return false;
+          setManagedMode(false);
+          setSelectedHandKey(null);
+          return true;
+        },
+        onClickOpponentCat: (serverSeat) => {
+          const rm = roomRef.current;
+          if (!rm) return;
+          if (rm.viewerRole === 'player' && serverSeat === rm.viewerSeat) return;
+          const p = rm.players[serverSeat];
+          if (!p) return;
+          // 等待开局时没有互动菜单，点猫直接丢纸团
+          if (rm.phase === 'lobby') {
+            sendWs({ type: 'fight:trigger', move: 'paper_ball', targetType: 'seat', targetId: String(serverSeat) });
+            return;
+          }
+          setFightTarget({ type: 'seat', id: String(serverSeat), name: p.catConfig.name });
+        },
+        onClickSpectatorCat: (specId) => {
+          const rm = roomRef.current;
+          const sp = rm?.spectators.find((s) => s.id === specId);
+          if (!sp) return;
+          setFightTarget({ type: 'spectator', id: sp.id, name: sp.catConfig.name });
+        },
+        onSpectatorMoveEmit: (x, z, rotY, jumping) => {
+          sendWs({ type: 'spectator:move', x, z, rotY, jumping });
+        },
+        onLabelsProjected: (nextLabels) => {
+          setLabels(nextLabels);
+        },
+        onHandTopProjected: (bottomPx) => {
+          setHandActionBottomPx(bottomPx);
+        },
+        onHandTilesProjected: (anchors) => {
+          setHandTileAnchors(anchors);
+        },
+        onCenterDialProjected: (anchor) => {
+          setCenterDialAnchor(anchor);
+        },
+        onHoverHandTile: (handKey) => {
+          setHoveredHandKey(handKey);
+        },
+        onCamera25dHeightChange: (height) => {
+          updateSettings({ camera25dHeight: height });
+        },
+      });
+      const curSettings = settingsRef.current;
+      ctrl.setCameraPreset(curSettings.cameraPreset);
+      ctrl.setCamera25dHeight(curSettings.camera25dHeight);
+      ctrl.setTileBackStyle(curSettings.tileBackStyle);
+      ctrl.setHandScale(curSettings.handScale);
+      ctrl.setQuality(curSettings.quality);
+      ctrl.setSameTileHighlight(curSettings.sameTileHighlight);
+      ctrl.setAnimationsEnabled(curSettings.animationsEnabled);
+      ctrl.setStageRotated90(virtualLandscapeRef.current);
+      ctrl.setBackgroundCovered(backgroundCoveredRef.current);
+      ctrl.setBackgroundPaused(backgroundPausedRef.current);
+      ctrl.setLabelsEnabled(labelsEnabledRef.current);
+      ctrl.setSelectedHandKey(selectedKeyRef.current);
+      sceneRef.current = ctrl;
+      if (roomRef.current) {
+        ctrl.syncRoomState(roomRef.current, userRef.current?.id ?? null, { silent: true });
+      }
+
+      if (import.meta.env.DEV) {
+        const qaWindow = window as unknown as {
+          __YUELU_QA__?: {
+            getRenderStats: () => ReturnType<MahjongSceneController['getRenderStats']>;
+            injectState: (state: RoomStateSnapshot | null, mockUser?: UserProfile) => void;
+            disconnectLiveWs: () => void;
+            setCamera: (preset: CameraPreset) => void;
+            openSettings: (open: boolean) => void;
+          };
         };
-      };
-      qaWindow.__YUELU_QA__ = {
-        getRenderStats: () => ctrl.getRenderStats(),
-        disconnectLiveWs: () => {
-          activeSessionRef.current = null;
-          if (wsReconnectRef.current) {
-            clearTimeout(wsReconnectRef.current);
-            wsReconnectRef.current = null;
-          }
-          if (wsPingRef.current) {
-            clearInterval(wsPingRef.current);
-            wsPingRef.current = null;
-          }
-          if (wsRef.current) {
-            const old = wsRef.current;
-            wsRef.current = null;
-            old.onclose = null;
-            old.close();
-          }
-        },
-        injectState: (state, mockUser) => {
-          if (mockUser) setUser(mockUser);
-          setRoomState(state);
-          if (state) ctrl.syncRoomState(state, mockUser?.id ?? userRef.current?.id ?? null);
-          else ctrl.setMode('title');
-        },
-        setCamera: (preset) => updateSettings({ cameraPreset: preset }),
-        openSettings: (open) => setShowSettingsModal(open),
-      };
-    }
+        qaWindow.__YUELU_QA__ = {
+          getRenderStats: () => ctrl!.getRenderStats(),
+          disconnectLiveWs: () => {
+            activeSessionRef.current = null;
+            if (wsReconnectRef.current) {
+              clearTimeout(wsReconnectRef.current);
+              wsReconnectRef.current = null;
+            }
+            if (wsPingRef.current) {
+              clearInterval(wsPingRef.current);
+              wsPingRef.current = null;
+            }
+            if (wsRef.current) {
+              const old = wsRef.current;
+              wsRef.current = null;
+              old.onclose = null;
+              old.close();
+            }
+          },
+          injectState: (state, mockUser) => {
+            if (mockUser) setUser(mockUser);
+            setRoomState(state);
+            if (state) ctrl!.syncRoomState(state, mockUser?.id ?? userRef.current?.id ?? null);
+            else ctrl!.setMode('title');
+          },
+          setCamera: (preset) => updateSettings({ cameraPreset: preset }),
+          openSettings: (open) => setShowSettingsModal(open),
+        };
+      }
+    });
 
     return () => {
+      disposed = true;
       voiceManager.stop();
-      ctrl.dispose();
-      sceneRef.current = null;
+      ctrl?.dispose();
+      if (sceneRef.current === ctrl) sceneRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sendWs]);
+  }, [sendWs, updateSettings]);
 
   const handleDiscardTile = useCallback(
     (code: TileCode) => {
+      const reqId = sendWs({ type: 'game:discard', tile: code });
+      if (!reqId) return;
       setManagedMode(false);
       sceneRef.current?.startLocalDiscard(code, selectedKeyRef.current);
       setSelectedHandKey(null);
-      sendWs({ type: 'game:discard', tile: code });
     },
     [sendWs],
   );
 
+  const backgroundPaused =
+    showWorkshop || showSettingsModal || showPaipuModal || !!inviteModalTab;
   const backgroundCovered =
-    showWorkshop ||
-    showSettingsModal ||
-    showPaipuModal ||
-    !!inviteModalTab ||
+    backgroundPaused ||
     showPauseModal ||
     (roomState?.phase === 'lobby' && !lobbyCollapsed) ||
     (showSettlementModal && !peekingSettlementBoard);
+  backgroundCoveredRef.current = backgroundCovered;
+  backgroundPausedRef.current = backgroundPaused;
   useEffect(() => {
     sceneRef.current?.setBackgroundCovered(backgroundCovered);
-  }, [backgroundCovered]);
+    sceneRef.current?.setBackgroundPaused(backgroundPaused);
+  }, [backgroundCovered, backgroundPaused]);
 
   const wsPingRef = useRef<number | null>(null);
   const wsReconnectRef = useRef<number | null>(null);
@@ -655,7 +687,10 @@ export default function App() {
         } else if (type === 'room:state') {
           setJoining(null);
           if (typeof msg.serverTime === 'number') {
-            setServerClockOffsetMs(msg.serverTime - Date.now());
+            const nextOffset = msg.serverTime - Date.now();
+            setServerClockOffsetMs((prev) =>
+              Math.abs(nextOffset - prev) > 250 ? nextOffset : prev,
+            );
           }
           const prevRoom = roomRef.current;
           const nextState = msg.state as RoomStateSnapshot;
@@ -792,9 +827,11 @@ export default function App() {
     if (!decision) return;
     const timer = window.setTimeout(() => {
       if (decision.type === 'discard') {
-        sceneRef.current?.startLocalDiscard(decision.tile, null);
-        setSelectedHandKey(null);
-        sendWs({ type: 'game:discard', tile: decision.tile });
+        const reqId = sendWs({ type: 'game:discard', tile: decision.tile });
+        if (reqId) {
+          sceneRef.current?.startLocalDiscard(decision.tile, null);
+          setSelectedHandKey(null);
+        }
       } else if (decision.type === 'self_action') {
         sendWs({ type: 'game:self_action', action: decision.action, tile: decision.tile });
       } else {
@@ -842,50 +879,13 @@ export default function App() {
     let cancelled = false;
     let initialResolved = false;
 
-    const unsubscribe = onAuthStateChanged(auth, async (fbUser) => {
-      if (cancelled) return;
-      setFirebaseUser(fbUser);
-
-      if (fbUser && !autostart) {
-        try {
-          const [cloudProfile, idToken] = await Promise.all([
-            loadOrCreateCloudProfile(fbUser),
-            fbUser.getIdToken(),
-          ]);
-          if (cancelled) return;
-          const synced = await api.syncFirebaseSession({ ...cloudProfile, idToken });
-          if (cancelled) return;
-          setAuthToken(synced.token);
-          setUser(synced.user);
-        } catch (err) {
-          console.error('Failed to restore cloud profile, falling back to local session:', err);
-          try {
-            const res = await api.getMe();
-            if (!cancelled && res.user && res.token) {
-              setAuthToken(res.token);
-              setUser(res.user);
-            }
-          } catch {
-            // 忽略本地会话兜底失败
-          }
-        } finally {
-          if (!cancelled) {
-            initialResolved = true;
-            setAuthChecked(true);
-          }
-        }
-        return;
-      }
-
-      if (initialResolved) return;
-      initialResolved = true;
-
+    const restoreLocalSession = async () => {
       try {
         const res = await api.getMe();
         if (cancelled) return;
         if (res.user && res.token) {
           setAuthToken(res.token);
-          setUser(res.user);
+          setUser((prev) => prev ?? res.user);
           if (autostart) {
             const created = await api.createRoom({
               isSinglePlayer: true,
@@ -907,7 +907,39 @@ export default function App() {
       } catch {
         // 未登录
       } finally {
-        if (!cancelled) setAuthChecked(true);
+        if (!cancelled) {
+          initialResolved = true;
+          setAuthChecked(true);
+        }
+      }
+    };
+
+    // 先并行恢复本地会话，绝不被外网 Firebase 鉴权阻塞首屏登录态
+    void restoreLocalSession();
+
+    const unsubscribe = onAuthStateChanged(auth, async (fbUser) => {
+      if (cancelled) return;
+      setFirebaseUser(fbUser);
+
+      if (fbUser && !autostart) {
+        try {
+          const [cloudProfile, idToken] = await Promise.all([
+            loadOrCreateCloudProfile(fbUser),
+            fbUser.getIdToken(),
+          ]);
+          if (cancelled) return;
+          const synced = await api.syncFirebaseSession({ ...cloudProfile, idToken });
+          if (cancelled) return;
+          setAuthToken(synced.token);
+          setUser(synced.user);
+        } catch (err) {
+          console.error('Failed to restore cloud profile, keeping local session:', err);
+        } finally {
+          if (!cancelled && !initialResolved) {
+            initialResolved = true;
+            setAuthChecked(true);
+          }
+        }
       }
     });
 
@@ -1161,7 +1193,7 @@ export default function App() {
     }
   };
 
-  const handleLeaveRoom = () => {
+  const handleLeaveRoom = useCallback(() => {
     setJoining(null);
     activeSessionRef.current = null;
     if (wsReconnectRef.current) {
@@ -1186,6 +1218,7 @@ export default function App() {
       oldWs.close();
     }
     inFlightRef.current = null;
+    pendingSettingsRef.current = [];
     reconnectAttemptRef.current = 0;
     setConnectionStatus({ state: 'connected', attempt: 0 });
     voiceManager.stop();
@@ -1203,7 +1236,65 @@ export default function App() {
         if (res.user) setUser(res.user);
       })
       .catch(() => {});
-  };
+  }, []);
+
+  const handleSetCameraPreset = useCallback(
+    (cameraPreset: CameraPreset) => updateSettings({ cameraPreset }),
+    [updateSettings],
+  );
+  const handleSetCamera25dHeight = useCallback(
+    (camera25dHeight: number) => updateSettings({ camera25dHeight }),
+    [updateSettings],
+  );
+  const handleToggleTrainingMode = useCallback(() => {
+    setSettings((prev) => {
+      const next = { ...prev, trainingMode: !prev.trainingMode };
+      saveGameSettings(next);
+      return next;
+    });
+  }, []);
+  const handleToggleFocusMode = useCallback(() => setFocusMode((v) => !v), []);
+  const handleToggleMute = useCallback(() => {
+    setSettings((prev) => {
+      const next = { ...prev, muted: !prev.muted };
+      saveGameSettings(next);
+      return next;
+    });
+  }, []);
+  const handleOpenSettings = useCallback(() => setShowSettingsModal(true), []);
+  const handleOpenPause = useCallback(() => setShowPauseModal(true), []);
+  const handleSelfAction = useCallback(
+    (action: string, tile?: TileCode) => sendWs({ type: 'game:self_action', action, tile }),
+    [sendWs],
+  );
+  const handleReactAction = useCallback(
+    (action: string, chiPair?: [TileCode, TileCode]) =>
+      sendWs({ type: 'game:react', action, chiPair }),
+    [sendWs],
+  );
+  const handleTriggerFight = useCallback(
+    (move: FightMoveId, targetType: 'seat' | 'spectator', targetId: string) =>
+      sendWs({ type: 'fight:trigger', move, targetType, targetId }),
+    [sendWs],
+  );
+  const handleParryFight = useCallback(
+    (fightId: string, counterBrawl: boolean) => {
+      setIncomingFight(null);
+      sendWs({ type: 'fight:parry', fightId, counterBrawl });
+    },
+    [sendWs],
+  );
+  const handleTriggerTaunt = useCallback(
+    (tauntId: TauntId, bubbleText?: string) =>
+      sendWs({ type: 'taunt:trigger', tauntId, bubbleText }),
+    [sendWs],
+  );
+  const handleSelectSpectatorSeat = useCallback(
+    (seat: number) => sendWs({ type: 'spectator:seat', seat }),
+    [sendWs],
+  );
+  const handleToggleSkipChiPeng = useCallback(() => setSkipChiPeng((v) => !v), []);
+  const handleToggleManagedMode = useCallback(() => setManagedMode((v) => !v), []);
 
   const handleSaveCat = async (catConfig: CatConfig) => {
     // 先落库到游戏服务端并即时刷新本地账号状态，避免云端 Firestore 超时/受限导致无法保存
@@ -1788,35 +1879,28 @@ export default function App() {
           serverClockOffsetMs={serverClockOffsetMs}
           incomingFight={incomingFight}
           fightTarget={fightTarget}
-          onSetCameraPreset={(p) => updateSettings({ cameraPreset: p })}
-          onSetCamera25dHeight={(h) => updateSettings({ camera25dHeight: h })}
-          onToggleTrainingMode={() => updateSettings({ trainingMode: !settings.trainingMode })}
-          onToggleFocusMode={() => setFocusMode((v) => !v)}
-          onToggleMute={() => updateSettings({ muted: !settings.muted })}
-          onOpenSettings={() => setShowSettingsModal(true)}
-          onOpenPause={() => setShowPauseModal(true)}
+          onSetCameraPreset={handleSetCameraPreset}
+          onSetCamera25dHeight={handleSetCamera25dHeight}
+          onToggleTrainingMode={handleToggleTrainingMode}
+          onToggleFocusMode={handleToggleFocusMode}
+          onToggleMute={handleToggleMute}
+          onOpenSettings={handleOpenSettings}
+          onOpenPause={handleOpenPause}
           onLeaveRoom={handleLeaveRoom}
           onSelectHandKey={setSelectedHandKey}
           onDiscardTile={handleDiscardTile}
-          onSelfAction={(action, tile) => sendWs({ type: 'game:self_action', action, tile })}
-          onReact={(action, chiPair) => sendWs({ type: 'game:react', action, chiPair })}
+          onSelfAction={handleSelfAction}
+          onReact={handleReactAction}
           onOpenFightTarget={setFightTarget}
-          onTriggerFight={(move: FightMoveId, targetType, targetId) =>
-            sendWs({ type: 'fight:trigger', move, targetType, targetId })
-          }
-          onParryFight={(fightId, counterBrawl) => {
-            setIncomingFight(null);
-            sendWs({ type: 'fight:parry', fightId, counterBrawl });
-          }}
-          onTriggerTaunt={(tauntId: TauntId, bubbleText) =>
-            sendWs({ type: 'taunt:trigger', tauntId, bubbleText })
-          }
-          onSelectSpectatorSeat={(seat) => sendWs({ type: 'spectator:seat', seat })}
+          onTriggerFight={handleTriggerFight}
+          onParryFight={handleParryFight}
+          onTriggerTaunt={handleTriggerTaunt}
+          onSelectSpectatorSeat={handleSelectSpectatorSeat}
           dismissPopoversSeq={dismissPopoversSeq}
           skipChiPeng={skipChiPeng}
           managedMode={managedMode}
-          onToggleSkipChiPeng={() => setSkipChiPeng((v) => !v)}
-          onToggleManagedMode={() => setManagedMode((v) => !v)}
+          onToggleSkipChiPeng={handleToggleSkipChiPeng}
+          onToggleManagedMode={handleToggleManagedMode}
           isFullscreen={isFullscreen}
           isTouchMobile={isTouchMobile}
           virtualLandscape={virtualLandscape}
@@ -1824,6 +1908,7 @@ export default function App() {
           onToggleVirtualLandscape={toggleVirtualLandscape}
           connectionStatus={connectionStatus}
           onManualReconnect={handleManualReconnect}
+          onShowNameplatesChange={handleShowNameplatesChange}
         />
       )}
 

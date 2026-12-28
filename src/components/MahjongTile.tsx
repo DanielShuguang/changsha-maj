@@ -1,5 +1,5 @@
 import React, { useMemo } from 'react';
-import { getTileBackDataUrl, getTileFaceDataUrl } from '../engine/tileTextures';
+import { getTileBackDataUrl, getTileFaceDataUrl } from '../engine/tileFace2d';
 import { tileLabel } from '../shared/mahjongRules';
 import type { Bird, Meld, TileBackStyle, TileCode } from '../shared/types';
 

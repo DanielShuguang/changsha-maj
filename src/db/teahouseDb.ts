@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
-import { and, asc, desc, eq, gt, inArray, lte, notInArray } from 'drizzle-orm';
+import { promisify } from 'node:util';
+import { and, asc, desc, eq, gt, inArray, lte, notInArray, sql } from 'drizzle-orm';
 import { createDefaultCatConfig, normalizeCatConfig } from '../shared/catBreeds.ts';
 import type {
   AdminUserSummary,
@@ -36,12 +37,19 @@ export interface SeedInvitePayload {
   usedAt?: string;
 }
 
-function hashPassword(password: string, salt: string): string {
-  return crypto.scryptSync(password, salt, 64).toString('hex');
+const scryptAsync = promisify(crypto.scrypt) as (
+  password: string | Buffer,
+  salt: string | Buffer,
+  keylen: number,
+) => Promise<Buffer>;
+
+async function hashPasswordAsync(password: string, salt: string): Promise<string> {
+  return (await scryptAsync(password, salt, 64)).toString('hex');
 }
 
-function verifyPassword(password: string, salt: string, storedHash: string): boolean {
-  const derived = crypto.scryptSync(password, salt, 64);
+async function verifyPasswordAsync(password: string, salt: string, storedHash: string): Promise<boolean> {
+  if (!salt || !storedHash || salt === '!' || storedHash === '!') return false;
+  const derived = await scryptAsync(password, salt, 64);
   const target = Buffer.from(storedHash, 'hex');
   if (derived.length !== target.length) return false;
   return crypto.timingSafeEqual(derived, target);
@@ -286,7 +294,7 @@ export async function registerUserSql(
         .limit(1);
 
       const salt = crypto.randomBytes(16).toString('hex');
-      const passwordHash = hashPassword(password, salt);
+      const passwordHash = await hashPasswordAsync(password, salt);
       const userId = `u_${crypto.randomBytes(8).toString('hex')}`;
       const catName = (catNameRaw?.trim() || `${username}的猫`).slice(0, 14);
       const stats: UserStats = {
@@ -358,7 +366,7 @@ export async function loginUserSql(
       .limit(1);
 
     const row = found[0];
-    if (!row || !verifyPassword(password, row.passwordSalt, row.passwordHash)) {
+    if (!row || !(await verifyPasswordAsync(password, row.passwordSalt, row.passwordHash))) {
       return { error: '用户名或密码错误' };
     }
 
@@ -391,7 +399,6 @@ export async function createQuickDemoUserSql(
     const db = getDb();
     const suffix = crypto.randomBytes(2).toString('hex').toUpperCase();
     const userId = `u_guest_${crypto.randomBytes(6).toString('hex')}`;
-    const salt = crypto.randomBytes(16).toString('hex');
     const nowMs = Date.now();
     const token = crypto.randomBytes(32).toString('hex');
 
@@ -402,8 +409,8 @@ export async function createQuickDemoUserSql(
         uid: null,
         username: `岳麓茶客#${suffix}`,
         usernameLower: `guest:${userId}`,
-        passwordSalt: salt,
-        passwordHash: hashPassword(crypto.randomBytes(16).toString('hex'), salt),
+        passwordSalt: '!',
+        passwordHash: '!',
         catConfig: createDefaultCatConfig('orange', `茶客#${suffix}`),
         stats: {
           gamesPlayed: 0,
@@ -471,7 +478,6 @@ export async function upsertFirebaseUserSql(payload: {
     const nextStats = payload.stats ? safeStats : (prev?.stats ?? safeStats);
     const nextAdmin = Boolean(payload.isAdmin) || Boolean(prev?.isAdmin);
 
-    const salt = crypto.randomBytes(16).toString('hex');
     const upserted = await db
       .insert(users)
       .values({
@@ -479,8 +485,8 @@ export async function upsertFirebaseUserSql(payload: {
         uid,
         username: displayName,
         usernameLower: `fb:${uid}`,
-        passwordSalt: salt,
-        passwordHash: hashPassword(crypto.randomBytes(16).toString('hex'), salt),
+        passwordSalt: '!',
+        passwordHash: '!',
         catConfig: nextCat,
         stats: nextStats,
         isAdmin: nextAdmin,
@@ -592,7 +598,7 @@ export async function resetUserPasswordSql(
       }
 
       const salt = crypto.randomBytes(16).toString('hex');
-      const passwordHash = hashPassword(newPassword, salt);
+      const passwordHash = await hashPasswordAsync(newPassword, salt);
 
       const updated = await tx
         .update(users)
@@ -652,20 +658,22 @@ export async function recordRoundStatsSql(
 ): Promise<UserStats | null> {
   try {
     const db = getDb();
-    return await db.transaction(async (tx) => {
-      const found = await tx.select().from(users).where(eq(users.id, userId)).limit(1);
-      if (!found[0]) return null;
-      const cur = found[0].stats;
-      const next: UserStats = {
-        ...cur,
-        gamesPlayed: cur.gamesPlayed + 1,
-        wins: cur.wins + (delta.won ? 1 : 0),
-        daHuWins: cur.daHuWins + (delta.daHu ? 1 : 0),
-        totalScore: cur.totalScore + delta.scoreDelta,
-      };
-      await tx.update(users).set({ stats: next }).where(eq(users.id, userId));
-      return next;
-    });
+    const wonInc = delta.won ? 1 : 0;
+    const daHuInc = delta.daHu ? 1 : 0;
+    const scoreInc = Math.trunc(delta.scoreDelta);
+    const updated = await db
+      .update(users)
+      .set({
+        stats: sql<UserStats>`${users.stats} || jsonb_build_object(
+          'gamesPlayed', COALESCE((${users.stats}->>'gamesPlayed')::int, 0) + 1,
+          'wins', COALESCE((${users.stats}->>'wins')::int, 0) + ${wonInc},
+          'daHuWins', COALESCE((${users.stats}->>'daHuWins')::int, 0) + ${daHuInc},
+          'totalScore', COALESCE((${users.stats}->>'totalScore')::int, 0) + ${scoreInc}
+        )`,
+      })
+      .where(eq(users.id, userId))
+      .returning({ stats: users.stats });
+    return updated[0]?.stats ?? null;
   } catch (error) {
     throw sanitizeDbError('recordRoundStatsSql', error);
   }
@@ -677,18 +685,19 @@ export async function recordFightStatSql(
 ): Promise<UserStats | null> {
   try {
     const db = getDb();
-    return await db.transaction(async (tx) => {
-      const found = await tx.select().from(users).where(eq(users.id, userId)).limit(1);
-      if (!found[0]) return null;
-      const cur = found[0].stats;
-      const next: UserStats = {
-        ...cur,
-        fightsStarted: cur.fightsStarted + (type === 'started' ? 1 : 0),
-        parriesWon: cur.parriesWon + (type === 'parried' ? 1 : 0),
-      };
-      await tx.update(users).set({ stats: next }).where(eq(users.id, userId));
-      return next;
-    });
+    const startedInc = type === 'started' ? 1 : 0;
+    const parriedInc = type === 'parried' ? 1 : 0;
+    const updated = await db
+      .update(users)
+      .set({
+        stats: sql<UserStats>`${users.stats} || jsonb_build_object(
+          'fightsStarted', COALESCE((${users.stats}->>'fightsStarted')::int, 0) + ${startedInc},
+          'parriesWon', COALESCE((${users.stats}->>'parriesWon')::int, 0) + ${parriedInc}
+        )`,
+      })
+      .where(eq(users.id, userId))
+      .returning({ stats: users.stats });
+    return updated[0]?.stats ?? null;
   } catch (error) {
     throw sanitizeDbError('recordFightStatSql', error);
   }
@@ -697,42 +706,41 @@ export async function recordFightStatSql(
 export async function savePaipuRecordSql(record: PaipuRecord): Promise<void> {
   try {
     const db = getDb();
-    const userExists = await db
-      .select({ id: users.id })
-      .from(users)
-      .where(eq(users.id, record.userId))
-      .limit(1);
-    if (userExists.length === 0) return;
-
     const parsedPlayedAt = Date.parse(record.playedAt);
     const createdAt = Number.isFinite(parsedPlayedAt) ? Math.trunc(parsedPlayedAt) : Date.now();
-    await db
-      .insert(paipuRecords)
-      .values({
-        id: record.id,
-        userId: record.userId,
-        createdAt,
-        payload: record,
-      })
-      .onConflictDoUpdate({
-        target: [paipuRecords.userId, paipuRecords.id],
-        set: { createdAt, payload: record },
-      });
-
-    // Cap per-user paipu history to MAX_PAIPU_PER_USER newest entries
-    const keepRows = await db
-      .select({ id: paipuRecords.id })
-      .from(paipuRecords)
-      .where(eq(paipuRecords.userId, record.userId))
-      .orderBy(desc(paipuRecords.createdAt))
-      .limit(MAX_PAIPU_PER_USER);
-
-    const keepIds = keepRows.map((r) => r.id);
-    if (keepIds.length >= MAX_PAIPU_PER_USER) {
+    try {
       await db
-        .delete(paipuRecords)
-        .where(and(eq(paipuRecords.userId, record.userId), notInArray(paipuRecords.id, keepIds)));
+        .insert(paipuRecords)
+        .values({
+          id: record.id,
+          userId: record.userId,
+          createdAt,
+          payload: record,
+        })
+        .onConflictDoUpdate({
+          target: [paipuRecords.userId, paipuRecords.id],
+          set: { createdAt, payload: record },
+        });
+    } catch (insertErr) {
+      // 外键约束 23503 说明对应用户已不存在，静默跳过，省去每次写入前的 SELECT 往返
+      const pgCode =
+        (insertErr as { code?: string; cause?: { code?: string } })?.code ??
+        (insertErr as { cause?: { code?: string } })?.cause?.code;
+      if (pgCode === '23503') return;
+      throw insertErr;
     }
+
+    // 单语句裁剪超出 MAX_PAIPU_PER_USER 条的旧牌谱，省去 SELECT + NOT IN 数组传参
+    await db.execute(sql`
+      DELETE FROM paipu_records
+      WHERE user_id = ${record.userId}
+        AND id IN (
+          SELECT id FROM paipu_records
+          WHERE user_id = ${record.userId}
+          ORDER BY created_at DESC
+          OFFSET ${MAX_PAIPU_PER_USER}
+        )
+    `);
   } catch (error) {
     throw sanitizeDbError('savePaipuRecordSql', error);
   }
@@ -777,18 +785,14 @@ export async function updatePaipuAIReviewSql(
   if (!review) return false;
   try {
     const db = getDb();
-    const found = await db
-      .select({ payload: paipuRecords.payload })
-      .from(paipuRecords)
-      .where(and(eq(paipuRecords.userId, userId), eq(paipuRecords.id, recordId)))
-      .limit(1);
-    if (!found[0]) return false;
-    const nextPayload: PaipuRecord = { ...found[0].payload, aiReview: review };
-    await db
+    const updated = await db
       .update(paipuRecords)
-      .set({ payload: nextPayload })
-      .where(and(eq(paipuRecords.userId, userId), eq(paipuRecords.id, recordId)));
-    return true;
+      .set({
+        payload: sql<PaipuRecord>`jsonb_set(${paipuRecords.payload}, '{aiReview}', ${JSON.stringify(review)}::jsonb, true)`,
+      })
+      .where(and(eq(paipuRecords.userId, userId), eq(paipuRecords.id, recordId)))
+      .returning({ id: paipuRecords.id });
+    return updated.length > 0;
   } catch (error) {
     throw sanitizeDbError('updatePaipuAIReviewSql', error);
   }
@@ -798,13 +802,13 @@ async function pruneExpiredGuestsSql(): Promise<void> {
   const db = getDb();
   const nowMs = Date.now();
   await db.delete(sessions).where(lte(sessions.expiresAt, nowMs));
-  const activeSessionRows = await db.select({ userId: sessions.userId }).from(sessions);
-  const activeIds = Array.from(new Set(activeSessionRows.map((r) => r.userId)));
-  if (activeIds.length === 0) {
-    await db.delete(users).where(eq(users.isGuest, true));
-  } else {
-    await db
-      .delete(users)
-      .where(and(eq(users.isGuest, true), notInArray(users.id, activeIds)));
-  }
+  await db.execute(sql`
+    DELETE FROM users
+    WHERE is_guest = true
+      AND NOT EXISTS (
+        SELECT 1 FROM sessions
+        WHERE sessions.user_id = users.id
+          AND sessions.expires_at > ${nowMs}
+      )
+  `);
 }

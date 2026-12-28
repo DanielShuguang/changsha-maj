@@ -216,13 +216,14 @@ export function extractTopCandidates(
   return { candidates, probs };
 }
 
-/** 对当前玩家视角生成单步纯神经网「AI 一选 + Top-3 推荐 + 预期净分」。 */
+/** 对当前玩家视角生成单步纯神经网「AI 一选 + Top-3 推荐 + 预期净分」（支持复用本回合缓存推理结果）。 */
 export async function buildAIAdvice(
   policy: GameAIPolicy,
   view: PlayerView,
   turnId: number,
+  existingPred?: GameAIPrediction,
 ): Promise<AIAdviceResult> {
-  const [pred] = await policy.predict([view]);
+  const pred = existingPred ?? (await policy.predict([view]))[0];
   const { candidates } = extractTopCandidates(view, pred.logits, pred.id, 3);
   return {
     turnId,
@@ -257,12 +258,14 @@ export async function predictWithThinking(
 export interface RecordedDecisionSample {
   view: PlayerView;
   playerActionId: number;
+  /** 若对局中已对该回合做过同视角神经网络推理，局末复盘直接复用，省去重复前向计算。 */
+  cachedPred?: GameAIPrediction;
 }
 
 const REVIEW_INFER_BATCH_SIZE = 2;
 const yieldEventLoop = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
 
-/** 对整局真人玩家的全部关键决策做分片异步神经网络复盘检讨，避免单次大批量推理阻塞事件循环。 */
+/** 对整局真人玩家的全部关键决策做分片异步神经网络复盘检讨，优先复用局内缓存推理避免重复阻塞事件循环。 */
 export async function analyzeRoundDecisions(
   policy: GameAIPolicy,
   samples: RecordedDecisionSample[],
@@ -270,13 +273,21 @@ export async function analyzeRoundDecisions(
   const freeSamples = samples.filter((s) => s.view.legalActions.length > 1);
   if (freeSamples.length === 0) return null;
 
-  await yieldEventLoop();
-  const preds: GameAIPrediction[] = [];
-  for (let start = 0; start < freeSamples.length; start += REVIEW_INFER_BATCH_SIZE) {
-    if (start > 0) await yieldEventLoop();
-    const chunk = freeSamples.slice(start, start + REVIEW_INFER_BATCH_SIZE);
-    const chunkPreds = await policy.predict(chunk.map((s) => s.view));
-    preds.push(...chunkPreds);
+  const preds: (GameAIPrediction | undefined)[] = freeSamples.map((s) => s.cachedPred);
+  const missingIndices: number[] = [];
+  for (let i = 0; i < freeSamples.length; i++) {
+    if (!preds[i]) missingIndices.push(i);
+  }
+  if (missingIndices.length > 0) {
+    await yieldEventLoop();
+    for (let start = 0; start < missingIndices.length; start += REVIEW_INFER_BATCH_SIZE) {
+      if (start > 0) await yieldEventLoop();
+      const idxChunk = missingIndices.slice(start, start + REVIEW_INFER_BATCH_SIZE);
+      const chunkPreds = await policy.predict(idxChunk.map((idx) => freeSamples[idx].view));
+      for (let k = 0; k < idxChunk.length; k++) {
+        preds[idxChunk[k]] = chunkPreds[k];
+      }
+    }
   }
   const decisions: PaipuAIDecisionReview[] = [];
   let top1Matches = 0;
@@ -289,6 +300,7 @@ export async function analyzeRoundDecisions(
   for (let i = 0; i < freeSamples.length; i++) {
     const { view, playerActionId } = freeSamples[i];
     const pred = preds[i];
+    if (!pred) continue;
     const { candidates, probs } = extractTopCandidates(view, pred.logits, pred.id, 3);
     if (candidates.length === 0) continue;
 
