@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { promisify } from 'node:util';
-import { and, asc, desc, eq, gt, inArray, lte, notInArray, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, inArray, lte, sql } from 'drizzle-orm';
 import { createDefaultCatConfig, normalizeCatConfig } from '../shared/catBreeds.ts';
 import type {
   AdminUserSummary,
@@ -539,16 +539,6 @@ export async function getUserByTokenSql(token: string | null | undefined): Promi
   }
 }
 
-export async function getUserByIdSql(userId: string): Promise<UserProfile | null> {
-  try {
-    const db = getDb();
-    const rows = await db.select().from(users).where(eq(users.id, userId)).limit(1);
-    return rows[0] ? rowToPublicProfile(rows[0]) : null;
-  } catch (error) {
-    throw sanitizeDbError('getUserByIdSql', error);
-  }
-}
-
 export async function revokeSessionSql(token: string): Promise<void> {
   try {
     const db = getDb();
@@ -664,7 +654,7 @@ export async function recordRoundStatsSql(
     const updated = await db
       .update(users)
       .set({
-        stats: sql<UserStats>`${users.stats} || jsonb_build_object(
+        stats: sql<UserStats>`COALESCE(${users.stats}, '{}'::jsonb) || jsonb_build_object(
           'gamesPlayed', COALESCE((${users.stats}->>'gamesPlayed')::int, 0) + 1,
           'wins', COALESCE((${users.stats}->>'wins')::int, 0) + ${wonInc},
           'daHuWins', COALESCE((${users.stats}->>'daHuWins')::int, 0) + ${daHuInc},
@@ -690,7 +680,7 @@ export async function recordFightStatSql(
     const updated = await db
       .update(users)
       .set({
-        stats: sql<UserStats>`${users.stats} || jsonb_build_object(
+        stats: sql<UserStats>`COALESCE(${users.stats}, '{}'::jsonb) || jsonb_build_object(
           'fightsStarted', COALESCE((${users.stats}->>'fightsStarted')::int, 0) + ${startedInc},
           'parriesWon', COALESCE((${users.stats}->>'parriesWon')::int, 0) + ${parriedInc}
         )`,
@@ -730,14 +720,14 @@ export async function savePaipuRecordSql(record: PaipuRecord): Promise<void> {
       throw insertErr;
     }
 
-    // 单语句裁剪超出 MAX_PAIPU_PER_USER 条的旧牌谱，省去 SELECT + NOT IN 数组传参
+    // 单语句裁剪超出 MAX_PAIPU_PER_USER 条的旧牌谱，加 id 次键确保同毫秒写入裁剪稳定
     await db.execute(sql`
       DELETE FROM paipu_records
       WHERE user_id = ${record.userId}
         AND id IN (
           SELECT id FROM paipu_records
           WHERE user_id = ${record.userId}
-          ORDER BY created_at DESC
+          ORDER BY created_at DESC, id DESC
           OFFSET ${MAX_PAIPU_PER_USER}
         )
     `);

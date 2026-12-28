@@ -81,6 +81,16 @@ function toPublicProfile(u: StoredUser): UserProfile {
   };
 }
 
+function lruSet<K, V>(map: Map<K, V>, key: K, value: V, maxSize: number): void {
+  if (map.has(key)) {
+    map.delete(key);
+  } else if (map.size >= maxSize) {
+    const oldestKey = map.keys().next().value;
+    if (oldestKey !== undefined) map.delete(oldestKey);
+  }
+  map.set(key, value);
+}
+
 const MAX_USER_CACHE_SIZE = 2000;
 const TOKEN_CACHE_TTL_MS = 30_000;
 
@@ -157,25 +167,21 @@ export class TeahouseStore {
 
   private cacheUserProfile(user: UserProfile | null): UserProfile | null {
     if (user) {
-      if (this.userProfileCache.has(user.id)) {
-        this.userProfileCache.delete(user.id);
-      } else if (this.userProfileCache.size >= MAX_USER_CACHE_SIZE) {
-        const oldestKey = this.userProfileCache.keys().next().value;
-        if (oldestKey !== undefined) this.userProfileCache.delete(oldestKey);
+      lruSet(this.userProfileCache, user.id, user, MAX_USER_CACHE_SIZE);
+      for (const entry of this.tokenUserCache.values()) {
+        if (entry.user.id === user.id) entry.user = user;
       }
-      this.userProfileCache.set(user.id, user);
     }
     return user;
   }
 
   private cacheTokenUser(token: string, user: UserProfile): void {
-    if (this.tokenUserCache.has(token)) {
-      this.tokenUserCache.delete(token);
-    } else if (this.tokenUserCache.size >= MAX_USER_CACHE_SIZE) {
-      const oldestKey = this.tokenUserCache.keys().next().value;
-      if (oldestKey !== undefined) this.tokenUserCache.delete(oldestKey);
-    }
-    this.tokenUserCache.set(token, { user, expiresAt: Date.now() + TOKEN_CACHE_TTL_MS });
+    lruSet(
+      this.tokenUserCache,
+      token,
+      { user, expiresAt: Date.now() + TOKEN_CACHE_TTL_MS },
+      MAX_USER_CACHE_SIZE,
+    );
   }
 
   private invalidateTokensForUser(userId: string, preserveToken?: string | null): void {
@@ -293,6 +299,7 @@ export class TeahouseStore {
           // 忽略临时文件清理异常
         }
         if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+          if (fs.existsSync(this.dataDir)) this.saveDirty = true;
           console.error('Failed to persist store:', err);
         }
       });
@@ -300,12 +307,16 @@ export class TeahouseStore {
 
   /** 优雅退出时刷净尚未落盘的本地 JSON 数据与 SQL 牌谱写队列。 */
   async flushSaveAsync(): Promise<void> {
-    if (this.saveTimer) {
-      clearTimeout(this.saveTimer);
-      this.saveTimer = null;
-    }
-    if (this.saveDirty) {
-      this.enqueueAsyncDiskWrite();
+    while (this.saveTimer || this.saveDirty) {
+      if (this.saveTimer) {
+        clearTimeout(this.saveTimer);
+        this.saveTimer = null;
+      }
+      if (this.saveDirty) {
+        this.enqueueAsyncDiskWrite();
+      }
+      await this.saveInFlight;
+      if (this.saveDirty && !this.saveTimer) break;
     }
     await this.saveInFlight;
     if (this.useSql) {
@@ -809,7 +820,12 @@ export class TeahouseStore {
     if (!this.useSql) return this.getUserByToken(token);
     const cached = this.tokenUserCache.get(token);
     if (cached && cached.expiresAt > Date.now()) {
-      return this.userProfileCache.get(cached.user.id) ?? cached.user;
+      const freshProfile = this.userProfileCache.get(cached.user.id);
+      if (freshProfile) {
+        lruSet(this.userProfileCache, freshProfile.id, freshProfile, MAX_USER_CACHE_SIZE);
+        return freshProfile;
+      }
+      return cached.user;
     }
     if (cached) this.tokenUserCache.delete(token);
     await this.ensureSqlReady();
@@ -821,25 +837,23 @@ export class TeahouseStore {
     return user;
   }
 
-  async getUserByIdAsync(userId: string): Promise<UserProfile | null> {
-    if (!this.useSql) return this.getUserById(userId);
-    await this.ensureSqlReady();
-    const user = await teahouseDb.getUserByIdSql(userId);
-    return this.cacheUserProfile(user);
-  }
-
   async revokeSessionAsync(token: string): Promise<void> {
     const cached = this.tokenUserCache.get(token);
-    this.tokenUserCache.delete(token);
-    if (cached && cached.user.id.startsWith('u_guest_')) {
-      this.userProfileCache.delete(cached.user.id);
-    }
     if (!this.useSql) {
+      this.tokenUserCache.delete(token);
+      if (cached && cached.user.id.startsWith('u_guest_')) {
+        this.userProfileCache.delete(cached.user.id);
+      }
       this.revokeSession(token);
       return;
     }
     await this.ensureSqlReady();
     await teahouseDb.revokeSessionSql(token);
+    // 数据库删除完成后再清缓存，杜绝删除窗口内的并发请求把旧会话重新写回 tokenUserCache
+    this.tokenUserCache.delete(token);
+    if (cached && cached.user.id.startsWith('u_guest_')) {
+      this.userProfileCache.delete(cached.user.id);
+    }
   }
 
   async listManagedUsersAsync(): Promise<AdminUserSummary[]> {
@@ -853,22 +867,24 @@ export class TeahouseStore {
     newPassword: string,
     preserveSessionToken?: string | null,
   ): Promise<{ user: AdminUserSummary; revokedSessions: number } | { error: string }> {
-    this.invalidateTokensForUser(userId, preserveSessionToken);
-    if (!this.useSql) return this.resetUserPassword(userId, newPassword, preserveSessionToken);
+    if (!this.useSql) {
+      const res = this.resetUserPassword(userId, newPassword, preserveSessionToken);
+      if (!('error' in res)) this.invalidateTokensForUser(userId, preserveSessionToken);
+      return res;
+    }
     await this.ensureSqlReady();
-    return teahouseDb.resetUserPasswordSql(userId, newPassword, preserveSessionToken);
+    const res = await teahouseDb.resetUserPasswordSql(userId, newPassword, preserveSessionToken);
+    if (!('error' in res)) {
+      this.invalidateTokensForUser(userId, preserveSessionToken);
+    }
+    return res;
   }
 
   async updateCatConfigAsync(userId: string, configInput: unknown): Promise<UserProfile | null> {
     if (!this.useSql) return this.updateCatConfig(userId, configInput);
     await this.ensureSqlReady();
     const updated = await teahouseDb.updateCatConfigSql(userId, configInput);
-    if (updated) {
-      this.cacheUserProfile(updated);
-      for (const entry of this.tokenUserCache.values()) {
-        if (entry.user.id === userId) entry.user = updated;
-      }
-    }
+    if (updated) this.cacheUserProfile(updated);
     return updated;
   }
 

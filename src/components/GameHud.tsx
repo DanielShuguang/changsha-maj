@@ -82,13 +82,11 @@ import {
 interface GameHudProps {
   gangAction: LastActionAnim | null;
   room: RoomStateSnapshot;
-  myUserId: string;
   labels: ProjectedLabel[];
   handActionBottomPx?: number | null;
   handTileAnchors?: ProjectedHandTileAnchor[];
   centerDialAnchor?: ProjectedCenterDialAnchor | null;
   selectedHandKey: string | null;
-  hoveredHandKey?: string | null;
   onTingMarkersChange?: (active: boolean) => void;
   cameraPreset: CameraPreset;
   camera25dHeight?: number;
@@ -112,24 +110,21 @@ interface GameHudProps {
   /** 围观时工具栏直接给出退出入口，不必先进菜单 */
   onLeaveRoom: () => void;
   onSelectHandKey: (key: string | null) => void;
-  onDiscardTile: (tile: TileCode) => void;
-  onSelfAction: (action: SelfAction, tile?: TileCode) => void;
-  onReact: (action: ReactionAction, chiPair?: [TileCode, TileCode]) => void;
+  onDiscardTile: (tile: TileCode) => boolean | void;
+  onSelfAction: (action: SelfAction, tile?: TileCode) => boolean | void;
+  onReact: (action: ReactionAction, chiPair?: [TileCode, TileCode]) => boolean | void;
   onOpenFightTarget: (target: { type: 'seat' | 'spectator'; id: string; name: string } | null) => void;
   onTriggerFight: (move: FightMoveId, targetType: 'seat' | 'spectator', targetId: string) => void;
   onParryFight: (fightId: string, counterBrawl: boolean) => void;
   onTriggerTaunt: (tauntId: TauntId, bubbleText: string | null) => void;
-  onSelectSpectatorSeat: (seat: number) => void;
+  onSelectSpectatorSeat: (seat: number) => boolean | void;
   dismissPopoversSeq?: number;
   skipChiPeng: boolean;
   managedMode: boolean;
   onToggleSkipChiPeng: () => void;
   onToggleManagedMode: () => void;
   isFullscreen?: boolean;
-  isTouchMobile?: boolean;
-  virtualLandscape?: boolean;
   onToggleFullscreen?: () => void;
-  onToggleVirtualLandscape?: () => void;
   connectionStatus?: { state: 'connected' | 'reconnecting' | 'reconnected'; attempt: number };
   onManualReconnect?: () => void;
   onShowNameplatesChange?: (visible: boolean) => void;
@@ -731,7 +726,6 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
   handTileAnchors = [],
   centerDialAnchor = null,
   selectedHandKey,
-  hoveredHandKey = null,
   onTingMarkersChange,
   cameraPreset,
   camera25dHeight = DEFAULT_CAMERA_25D_HEIGHT,
@@ -791,7 +785,7 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
     setTileRadar(null);
     setTileRadarLoading(false);
     setSubmittedTurnId(null);
-  }, [room.turnId, room.turnPhase, room.phase, room.roomCode]);
+  }, [room.turnId, room.turnPhase, room.phase, room.roomCode, room.lastAnim?.id]);
 
   useEffect(() => {
     if (submittedTurnId === null) return;
@@ -803,9 +797,10 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
 
   const handleSelfActionClick = useCallback(
     (action: SelfAction, tile?: TileCode) => {
-      if (submittedTurnId === room.turnId) return;
-      setSubmittedTurnId(room.turnId);
-      onSelfAction(action, tile);
+      if (action !== 'midway_sixi' && submittedTurnId === room.turnId) return;
+      const sent = onSelfAction(action, tile);
+      if (sent === false) return;
+      if (action !== 'midway_sixi') setSubmittedTurnId(room.turnId);
     },
     [submittedTurnId, room.turnId, onSelfAction],
   );
@@ -813,8 +808,9 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
   const handleReactClick = useCallback(
     (action: ReactionAction, chiPair?: [TileCode, TileCode]) => {
       if (submittedTurnId === room.turnId) return;
+      const sent = onReact(action, chiPair);
+      if (sent === false) return;
       setSubmittedTurnId(room.turnId);
-      onReact(action, chiPair);
     },
     [submittedTurnId, room.turnId, onReact],
   );
@@ -872,11 +868,18 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
     setPendingSpectatorSeat(null);
   }, [room.viewerSeat, room.viewerRole, room.roomCode]);
 
+  useEffect(() => {
+    if (pendingSpectatorSeat === null) return;
+    const timer = window.setTimeout(() => setPendingSpectatorSeat(null), 2500);
+    return () => window.clearTimeout(timer);
+  }, [pendingSpectatorSeat]);
+
   const handleWatchSeatClick = useCallback(
     (seat: number) => {
       if (seat === room.viewerSeat && room.viewerRole === 'spectator') return;
+      const sent = onSelectSpectatorSeat(seat);
+      if (sent === false) return;
       setPendingSpectatorSeat(seat);
-      onSelectSpectatorSeat(seat);
     },
     [room.viewerSeat, room.viewerRole, onSelectSpectatorSeat],
   );
@@ -1085,7 +1088,13 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
         });
         return { ...opt, waits, totalRemaining };
       });
-      options.sort((a, b) => b.totalRemaining - a.totalRemaining || b.waits.length - a.waits.length);
+      options.sort(
+        (a, b) =>
+          b.totalRemaining - a.totalRemaining ||
+          Number(b.hasDaHu) - Number(a.hasDaHu) ||
+          b.waits.length - a.waits.length ||
+          a.discardTile - b.discardTile,
+      );
       const map = new Map<TileCode, DiscardTingOption>();
       for (const opt of options) map.set(opt.discardTile, opt);
       return { currentTingList: [], discardTingOptions: options, discardTingMap: map };
@@ -1636,7 +1645,7 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
                   name: topSeatPlayer.catConfig.name,
                 })
               }
-              onWatchSeat={() => onSelectSpectatorSeat(topSeatPlayer.seatIndex)}
+              onWatchSeat={() => handleWatchSeatClick(topSeatPlayer.seatIndex)}
             />
           </div>
 
@@ -1660,7 +1669,7 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
                   name: leftSeatPlayer.catConfig.name,
                 })
               }
-              onWatchSeat={() => onSelectSpectatorSeat(leftSeatPlayer.seatIndex)}
+              onWatchSeat={() => handleWatchSeatClick(leftSeatPlayer.seatIndex)}
             />
           </div>
 
@@ -1684,7 +1693,7 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
                   name: rightSeatPlayer.catConfig.name,
                 })
               }
-              onWatchSeat={() => onSelectSpectatorSeat(rightSeatPlayer.seatIndex)}
+              onWatchSeat={() => handleWatchSeatClick(rightSeatPlayer.seatIndex)}
             />
           </div>
           </div>
@@ -1736,7 +1745,7 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
                 anchor.playable !== false;
               const isRevealedTile = Boolean(anchor.qishouRevealed);
               if (!opt && !isNNTop1Tile && !isRevealedTile) return null;
-              const isActive = anchor.key === selectedHandKey || anchor.key === hoveredHandKey;
+              const isActive = anchor.key === selectedHandKey;
               const isBest =
                 Boolean(opt) &&
                 discardTingOptions.length > 1 &&
@@ -2981,10 +2990,11 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
                         code = myPlayer.hand![Number(selectedHandKey.slice(2))] ?? null;
                       }
                       if (code !== null) {
+                        const sent = onDiscardTile(code);
+                        if (sent === false) return;
                         setSubmittedTurnId(room.turnId);
                         triggerHaptic('action');
                         onSelectHandKey(null);
-                        onDiscardTile(code);
                       }
                     }}
                     className="th-btn-primary min-h-[36px] rounded-lg px-3.5 py-1.5 text-xs font-bold shadow-xl whitespace-nowrap"

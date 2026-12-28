@@ -72,12 +72,10 @@ export interface SceneCallbacks {
   onDiscardHandTile: (tileCode: TileCode) => boolean | void;
   onClickOpponentCat: (serverSeatIndex: number, screenX: number, screenY: number) => void;
   onClickSpectatorCat: (spectatorId: string, screenX: number, screenY: number) => void;
-  onSpectatorMoveEmit: (x: number, z: number, rotY: number, jumping: boolean) => void;
   onLabelsProjected: (labels: ProjectedLabel[]) => void;
   onHandTopProjected?: (bottomPx: number | null) => void;
   onHandTilesProjected?: (anchors: ProjectedHandTileAnchor[]) => void;
   onCenterDialProjected?: (anchor: ProjectedCenterDialAnchor | null) => void;
-  onHoverHandTile?: (handKey: string | null) => void;
   onCamera25dHeightChange?: (height: number) => void;
 }
 
@@ -108,7 +106,6 @@ interface FlyingTileAnim {
   elapsed: number;
   delay: number;
   duration: number;
-  spin: boolean;
   hiddenTargetMesh?: THREE.Object3D | null;
   revealDiscardRing?: boolean;
   audioPan?: number;
@@ -116,7 +113,6 @@ interface FlyingTileAnim {
   started?: boolean;
   isOptimisticLocal?: boolean;
   landedWaitingSync?: boolean;
-  onComplete?: () => void;
 }
 
 interface WallSlotTransform {
@@ -129,9 +125,6 @@ interface SpeechBubbleState {
   text: string;
   until: number;
 }
-
-const ROOM_HALF_LIMIT = 4.4;
-const TABLE_KEEP_OUT = 2.92;
 
 const HAND_SCALE_MAP: Record<HandScalePreset, number> = {
   compact: 1.0,
@@ -212,7 +205,6 @@ export class MahjongSceneController {
   private pendingLocalDiscard: {
     code: TileCode;
     flight: FlyingTileAnim | null;
-    completed: boolean;
     createdAt: number;
   } | null = null;
   private dragTileState: {
@@ -257,7 +249,6 @@ export class MahjongSceneController {
   private myUserId: string | null = null;
   private selectedHandKey: string | null = null;
   private hoveredHandKey: string | null = null;
-  private lastNotifiedHoverKey: string | null = null;
   private lastHoverTipCode: number | null = null;
   private lastAnimIdSeen = -1;
   private lastDiceAnimId = -1;
@@ -292,13 +283,8 @@ export class MahjongSceneController {
   private _specRigMap = new Map<string, CatRig>();
 
   // Spectator state
-  private keysHeld = new Set<string>();
-  private virtualStick = { x: 0, y: 0 };
-  private localSpecPos = new THREE.Vector3(2.95, 0, 2.85);
-  private localSpecRotY = -Math.PI * 0.75;
   private localSpecJumpY = 0;
   private localSpecJumpVy = 0;
-  private localSpecPunchTimer = 0;
 
   // Reusable scratch objects
   private _camPosTarget = new THREE.Vector3(0, 3.85, 3.95);
@@ -517,7 +503,6 @@ export class MahjongSceneController {
     this.renderer.domElement.addEventListener('pointercancel', this.handlePointerCancel);
     this.renderer.domElement.addEventListener('wheel', this.handleWheel, { passive: false });
     window.addEventListener('keydown', this.handleKeyDown);
-    window.addEventListener('keyup', this.handleKeyUp);
     window.addEventListener('blur', this.handleBlur);
     window.addEventListener('resize', this.onWindowResize);
     document.addEventListener('fullscreenchange', this.onWindowResize);
@@ -867,22 +852,11 @@ export class MahjongSceneController {
     }
   }
 
-  setVirtualStick(x: number, y: number): void {
-    this.virtualStick.x = x;
-    this.virtualStick.y = y;
-  }
-
   triggerLocalSpectatorJump(): void {
     if (this.localSpecJumpY <= 0.01) {
       this.localSpecJumpVy = 4.5;
       teahouseAudio.playPawStep();
     }
-  }
-
-  triggerLocalSpectatorPunch(flurry: boolean): void {
-    this.localSpecPunchTimer = flurry ? 0.95 : 0.45;
-    if (flurry) teahouseAudio.playFlurrySlaps();
-    else teahouseAudio.playSlap(0.75);
   }
 
   getRenderStats(): SceneRenderStats {
@@ -1221,10 +1195,6 @@ export class MahjongSceneController {
         jumpVy: 0,
         punchTimer: 0,
       });
-      if (sp.id === this.myUserId) {
-        this.localSpecPos.set(initialPose.x, initialPose.y, initialPose.z);
-        this.localSpecRotY = initialPose.rotY;
-      }
     }
   }
 
@@ -1339,7 +1309,7 @@ export class MahjongSceneController {
 
     if (!this.animationsEnabled) {
       if (entry) entry.mesh.visible = false;
-      this.pendingLocalDiscard = { code, flight: null, completed: true, createdAt: now };
+      this.pendingLocalDiscard = { code, flight: null, createdAt: now };
       teahouseAudio.playTileClack(0);
       return;
     }
@@ -1372,12 +1342,6 @@ export class MahjongSceneController {
     mesh.rotation.set(startRotX, 0, 0);
     this.scene.add(mesh);
 
-    const pendingRecord = {
-      code,
-      flight: null as FlyingTileAnim | null,
-      completed: false,
-      createdAt: now,
-    };
     const flight: FlyingTileAnim = {
       mesh,
       start,
@@ -1392,17 +1356,12 @@ export class MahjongSceneController {
       elapsed: 0,
       delay: 0,
       duration: 0.18,
-      spin: false,
       hiddenTargetMesh: null,
       revealDiscardRing: true,
       audioPan: 0,
       isOptimisticLocal: true,
-      onComplete: () => {
-        pendingRecord.completed = true;
-      },
     };
-    pendingRecord.flight = flight;
-    this.pendingLocalDiscard = pendingRecord;
+    this.pendingLocalDiscard = { code, flight, createdAt: now };
     this.flyingTiles.push(flight);
   }
 
@@ -1462,6 +1421,7 @@ export class MahjongSceneController {
     this.wallBodyInst.count = this.wallBackInst.count = this.wallInstanceCount;
     this.wallBodyInst.visible = this.wallBackInst.visible = this.wallInstanceCount > 0;
     this.tileShadows.setTiles(this.tilesRoot);
+    this.clearSameTileHighlights();
     this.clearHover();
     this.hoverTargets = [];
     this.publicFaces = [];
@@ -1674,7 +1634,7 @@ export class MahjongSceneController {
         if (code !== null) {
           if (oldHandLocked) {
             const face = mesh.getObjectByName('tile_face') as THREE.Mesh | undefined;
-            if (face) face.material = this.tilePool.getDisabledFaceMaterial(code);
+            if (face) face.material = this.tilePool.disabledFaceMaterial;
           }
           if (this.shouldSmoothReflowHand && this.animationsEnabled) {
             const prevList = this.prevHandXByCode.get(code);
@@ -1745,7 +1705,7 @@ export class MahjongSceneController {
           if (isSelfFront) {
             if (allHandDecisionLocked) {
               const face = mesh.getObjectByName('tile_face') as THREE.Mesh | undefined;
-              if (face) face.material = this.tilePool.getDisabledFaceMaterial(code);
+              if (face) face.material = this.tilePool.disabledFaceMaterial;
             }
             mesh.userData = { handKey: 'drawn', tileCode: code, isDrawn: true, index: regularCount };
             this.trackFace(mesh, code, true);
@@ -1922,6 +1882,12 @@ export class MahjongSceneController {
       this.hoverTargets.push(this.staticFaceInst);
     }
     this.tileShadows.setTiles(this.tilesRoot, this.wallBodyInst, this.wallInstanceCount);
+    if (this.selectedHandKey) {
+      const selected = this.handTileMeshes.find(
+        (h) => h.mesh.userData.handKey === this.selectedHandKey,
+      );
+      if (selected) this.applySameTileHighlight(selected.code);
+    }
   }
 
   private spawnParabolicDraw(
@@ -1977,7 +1943,6 @@ export class MahjongSceneController {
       elapsed: 0,
       delay,
       duration: 0.18,
-      spin: false,
       hiddenTargetMesh: targetMesh,
       slideAudioPan: pan,
     });
@@ -2016,7 +1981,6 @@ export class MahjongSceneController {
           elapsed: 0,
           delay: 0.34 + i * 0.08,
           duration: 0.24,
-          spin: false,
           hiddenTargetMesh: target.mesh,
           audioPan: pan,
         });
@@ -2057,7 +2021,6 @@ export class MahjongSceneController {
           elapsed: 0,
           delay: 0.32 + i * 0.08,
           duration: 0.23,
-          spin: false,
           hiddenTargetMesh: null,
           audioPan: pan,
         });
@@ -2101,7 +2064,6 @@ export class MahjongSceneController {
       elapsed: 0,
       delay: 0,
       duration: isOpponent ? 0.36 : 0.19,
-      spin: false,
       hiddenTargetMesh: targetMesh,
       revealDiscardRing: Boolean(targetMesh),
       audioPan: pan,
@@ -2120,28 +2082,13 @@ export class MahjongSceneController {
   private handleKeyDown = (e: KeyboardEvent) => {
     if (this.isTypingInInput()) return;
     if (this.mode !== 'game' || !this.roomState) return;
-    if (this.roomState.viewerRole === 'spectator') {
-      if (
-        ['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(
-          e.code,
-        )
-      ) {
-        this.keysHeld.add(e.code);
-      } else if (e.code === 'Space') {
-        e.preventDefault();
-        this.triggerLocalSpectatorJump();
-      }
+    if (this.roomState.viewerRole === 'spectator' && e.code === 'Space') {
+      e.preventDefault();
+      this.triggerLocalSpectatorJump();
     }
   };
 
-  private handleKeyUp = (e: KeyboardEvent) => {
-    this.keysHeld.delete(e.code);
-  };
-
   private handleBlur = () => {
-    this.keysHeld.clear();
-    this.virtualStick.x = 0;
-    this.virtualStick.y = 0;
     this.dragTileState = null;
     this.pointerDownInfo = null;
   };
@@ -2156,7 +2103,7 @@ export class MahjongSceneController {
   private clearSameTileHighlights(): void {
     if (this.highlightedFaces.length > 0) {
       for (const face of this.highlightedFaces) {
-        face.material = this.tilePool.getFaceMaterial(face.userData.code);
+        face.material = this.tilePool.faceMaterial;
       }
       this.highlightedFaces = [];
     }
@@ -2172,10 +2119,6 @@ export class MahjongSceneController {
 
   private setHoveredHandKey(key: string | null): void {
     this.hoveredHandKey = key;
-    if (this.lastNotifiedHoverKey !== key) {
-      this.lastNotifiedHoverKey = key;
-      this.callbacks.onHoverHandTile?.(key);
-    }
   }
 
   private applySameTileHighlight(code: TileCode): void {
@@ -2183,7 +2126,7 @@ export class MahjongSceneController {
     if (this.highlighted === code) return;
     this.clearSameTileHighlights();
     this.highlighted = code;
-    const hiMat = this.tilePool.getHighlightFaceMaterial(code);
+    const hiMat = this.tilePool.highlightFaceMaterial;
     for (const face of this.publicFaces) {
       if (face.userData.code === code) {
         face.material = hiMat;
@@ -2576,18 +2519,6 @@ export class MahjongSceneController {
     this.callbacks.onEmptyTableClick?.();
   };
 
-  private clampSpectatorPos(x: number, z: number): { x: number; z: number } {
-    let cx = Math.max(-ROOM_HALF_LIMIT, Math.min(ROOM_HALF_LIMIT, x));
-    let cz = Math.max(-ROOM_HALF_LIMIT, Math.min(ROOM_HALF_LIMIT, z));
-    if (Math.abs(cx) < TABLE_KEEP_OUT && Math.abs(cz) < TABLE_KEEP_OUT) {
-      const dx = TABLE_KEEP_OUT - Math.abs(cx);
-      const dz = TABLE_KEEP_OUT - Math.abs(cz);
-      if (dx < dz) cx = cx >= 0 ? TABLE_KEEP_OUT : -TABLE_KEEP_OUT;
-      else cz = cz >= 0 ? TABLE_KEEP_OUT : -TABLE_KEEP_OUT;
-    }
-    return { x: cx, z: cz };
-  }
-
   private handleWheel = (e: WheelEvent) => {
     if (this.mode !== 'game' || this.cameraPreset !== 'table25d' || this.backgroundCovered) return;
     if (Math.abs(e.deltaY) < 1) return;
@@ -2965,9 +2896,7 @@ export class MahjongSceneController {
       ft.mesh.position.y += Math.sin(rawP * Math.PI) * ft.arcHeight;
       const sc = ft.startScale + (ft.endScale - ft.startScale) * p;
       ft.mesh.scale.setScalar(sc);
-      ft.mesh.rotation.x = ft.spin
-        ? ft.startRotX + (ft.endRotX - ft.startRotX) * p + (1 - rawP) * 1.2
-        : ft.startRotX + (ft.endRotX - ft.startRotX) * p;
+      ft.mesh.rotation.x = ft.startRotX + (ft.endRotX - ft.startRotX) * p;
       ft.mesh.rotation.y = ft.startRotY + (ft.endRotY - ft.startRotY) * p;
 
       if (rawP >= 1) {
@@ -2979,7 +2908,6 @@ export class MahjongSceneController {
           }
           teahouseAudio.playTileClack(ft.audioPan ?? 0);
         }
-        ft.onComplete?.();
         if (ft.isOptimisticLocal && !ft.hiddenTargetMesh) {
           // 服务端快照尚未抵达前，让牌稳稳停在预测牌河位，消除高延迟下短暂闪隐
           ft.mesh.position.copy(ft.end);
@@ -3026,11 +2954,6 @@ export class MahjongSceneController {
       const pose = getSpectatorSeatPose(localWatched, slot);
       entry.homePos.set(pose.x, pose.y, pose.z);
       this._specHomes.set(id, entry.homePos);
-
-      if (id === this.myUserId) {
-        this.localSpecPos.copy(entry.homePos);
-        this.localSpecRotY = pose.rotY;
-      }
 
       if (this.choreographer.isSpectatorBusy(id)) {
         updateCatIdleAnimation(entry.rig, this.elapsed, phase, true);
@@ -3334,7 +3257,7 @@ export class MahjongSceneController {
     const camQuat = this.camera.quaternion;
     const projStateKey = `${Math.round(camPos.x * 1e4)},${Math.round(camPos.y * 1e4)},${Math.round(camPos.z * 1e4)}|${Math.round(camQuat.x * 1e4)},${Math.round(camQuat.y * 1e4)},${Math.round(camQuat.z * 1e4)},${Math.round(camQuat.w * 1e4)}|${Math.round(this.camera.zoom * 1e3)}|${w}x${h}|${this.boardKey}|${this.selectedHandKey ?? ''}|${this.tingMarkerActive ? 1 : 0}|${this.labelsEnabled ? 1 : 0}|${this.roomState.phase}|${this.roomState.currentTurnSeat}`;
     const needDynamicLabels =
-      this.labelsEnabled && (this.bubbles.size > 0 || this.spectatorRigs.size > 0);
+      this.labelsEnabled && (this.bubbles.size > 0 || this.spectatorRigs.size > 0 || this.labelKey !== '');
     if (!needDynamicLabels && this.lastProjStateKey === projStateKey) {
       return;
     }
@@ -3460,7 +3383,6 @@ export class MahjongSceneController {
     this.renderer.domElement.removeEventListener('pointercancel', this.handlePointerCancel);
     this.renderer.domElement.removeEventListener('wheel', this.handleWheel);
     window.removeEventListener('keydown', this.handleKeyDown);
-    window.removeEventListener('keyup', this.handleKeyUp);
     window.removeEventListener('blur', this.handleBlur);
     window.removeEventListener('resize', this.onWindowResize);
     document.removeEventListener('fullscreenchange', this.onWindowResize);

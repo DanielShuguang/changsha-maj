@@ -25,11 +25,11 @@ interface RoomLobbyModalProps {
   room: RoomStateSnapshot;
   myUserId: string;
   aiProfiles?: AIProfileOption[];
-  collapsed?: boolean;
-  onCollapsedChange?: (collapsed: boolean) => void;
-  onSelectSeat: (seat: number | 'spectator') => void;
+  collapsed: boolean;
+  onCollapsedChange: (collapsed: boolean) => void;
+  onSelectSeat: (seat: number | 'spectator') => boolean | void;
   onUpdateSettings: (patch: Partial<RoomSettings>) => void;
-  onStartMatch: () => void;
+  onStartMatch: () => boolean | void;
   onLeave: () => void;
   /** 等待时朝某个座位的猫偷丢纸团 */
   onThrowPaper: (seat: number) => void;
@@ -41,7 +41,7 @@ export const RoomLobbyModal: React.FC<RoomLobbyModalProps> = ({
   room,
   myUserId,
   aiProfiles,
-  collapsed: controlledCollapsed,
+  collapsed,
   onCollapsedChange,
   onSelectSeat,
   onUpdateSettings,
@@ -54,17 +54,16 @@ export const RoomLobbyModal: React.FC<RoomLobbyModalProps> = ({
   const [starting, setStarting] = useState(false);
   const [pendingSeat, setPendingSeat] = useState<number | 'spectator' | null>(null);
   // 收起后露出牌桌，可直接点猫丢纸团、看它们对峙
-  const [localCollapsed, setLocalCollapsed] = useState(false);
-  const collapsed = controlledCollapsed ?? localCollapsed;
-  const setCollapsed = (next: boolean) => {
-    setLocalCollapsed(next);
-    onCollapsedChange?.(next);
-  };
+  const setCollapsed = onCollapsedChange;
   const mySeat = room.players.find((p) => p.userId === myUserId)?.seatIndex;
 
   useEffect(() => {
     setPendingSeat(null);
   }, [mySeat, room.viewerRole, room.roomCode]);
+
+  useEffect(() => {
+    setStarting(false);
+  }, [room.roomCode]);
 
   useEffect(() => {
     if (!starting) return;
@@ -80,14 +79,15 @@ export const RoomLobbyModal: React.FC<RoomLobbyModalProps> = ({
 
   const handleSeatClick = (seat: number | 'spectator') => {
     if (pendingSeat !== null || starting) return;
+    if (seat === 'spectator' && room.viewerRole === 'spectator') return;
+    if (onSelectSeat(seat) === false) return;
     setPendingSeat(seat);
-    onSelectSeat(seat);
   };
 
   const handleStartClick = () => {
     if (starting) return;
+    if (onStartMatch() === false) return;
     setStarting(true);
-    onStartMatch();
   };
   const isHost = room.hostUserId === myUserId;
   const availableAIProfiles = (
@@ -474,12 +474,16 @@ export const RoomLobbyModal: React.FC<RoomLobbyModalProps> = ({
             )}
             <button
               type="button"
-              disabled={pendingSeat !== null || starting}
+              disabled={pendingSeat !== null || starting || room.viewerRole === 'spectator'}
               onClick={() => handleSeatClick('spectator')}
               className="th-btn-secondary ml-1 inline-flex items-center gap-1 rounded px-2.5 py-1 text-xs whitespace-nowrap disabled:opacity-65"
             >
               <Eye className="h-3.5 w-3.5" />
-              {pendingSeat === 'spectator' ? '切换中…' : '侧后观战'}
+              {room.viewerRole === 'spectator'
+                ? '观战中'
+                : pendingSeat === 'spectator'
+                  ? '切换中…'
+                  : '侧后观战'}
             </button>
           </div>
 

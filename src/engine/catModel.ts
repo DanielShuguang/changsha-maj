@@ -263,14 +263,15 @@ function paintCoatCanvas(
 }
 
 /**
- * 头部保持 512×512 高清毛发纹理；身体与尾巴在无手绘笔触时采用 256×256（四猫立省 75% 贴图显存与首帧绘制耗时）。
+ * 头部保持 512×512 高清毛发纹理；身体与尾巴在牌桌且无手绘笔触时采用 256×256（四猫立省 75% 贴图显存），工坊模式下保持全 512×512 便于高清绘制。
  */
 function renderCoatTexture(
   config: CatConfig,
   part: 'head' | 'body' | 'tail',
+  fullCoatResolution = false,
 ): CatPaintSurface {
   const hasPartStrokes = config.paintStrokes.some((s) => s.part === part);
-  const size = part === 'head' || hasPartStrokes ? 512 : 256;
+  const size = fullCoatResolution || part === 'head' || hasPartStrokes ? 512 : 256;
   const canvas = document.createElement('canvas');
   canvas.width = size;
   canvas.height = size;
@@ -429,7 +430,7 @@ const NECK_Z = 0.06;
 let sharedShadowTex: THREE.CanvasTexture | null = null;
 let sharedPawPrintTex: THREE.CanvasTexture | null = null;
 
-export function buildCatRig(config: CatConfig): CatRig {
+export function buildCatRig(config: CatConfig, fullCoatResolution = false): CatRig {
   config = resolveCatAppearance(config);
   const tabbyWhite = isTabbyWhite(config);
   const calico = !config.isWhiteMold && !tabbyWhite && config.pattern === 'calico';
@@ -455,9 +456,9 @@ export function buildCatRig(config: CatConfig): CatRig {
   const furMaterial = (params: THREE.MeshStandardMaterialParameters) =>
     trackMat(new THREE.MeshStandardMaterial(params));
 
-  const headSurface = renderCoatTexture(config, 'head');
-  const bodySurface = renderCoatTexture(config, 'body');
-  const tailSurface = renderCoatTexture(config, 'tail');
+  const headSurface = renderCoatTexture(config, 'head', fullCoatResolution);
+  const bodySurface = renderCoatTexture(config, 'body', fullCoatResolution);
+  const tailSurface = renderCoatTexture(config, 'tail', fullCoatResolution);
   const headTex = headSurface.texture;
   const bodyTex = bodySurface.texture;
   const tailTex = tailSurface.texture;

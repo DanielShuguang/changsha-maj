@@ -407,6 +407,9 @@ export class RoomManager {
     seats: number[],
     views: PlayerView[],
   ): Promise<(GameAIPrediction | undefined)[]> {
+    if (turnId !== room.turnId || turnId < room.turnPredCache.turnId) {
+      return new Array(seats.length);
+    }
     if (room.turnPredCache.turnId !== turnId) {
       room.turnPredCache = { turnId, preds: new Map(), inFlight: new Map() };
     }
@@ -447,7 +450,6 @@ export class RoomManager {
             if (room.turnPredCache === cache) cache.inFlight.delete(seat);
           });
         cache.inFlight.set(seat, perSeat);
-        waitList.push({ idx, promise: perSeat });
       }
       // 触发批处理，错误由上层按需感知
       const settled = await batchPromise;
@@ -519,7 +521,7 @@ export class RoomManager {
         const active = room.seats[room.currentTurnSeat];
         // 托管真人有胡牌机会时，保留整个倒计时供其重连。
         const isAiTurn = active.isAI || (active.isManaged && !this.computeSelfActions(room, active.seatIndex)?.canHu);
-        const staleAi = isAiTurn && now - room.turnStartedAt > 6500;
+        const staleAi = isAiTurn && now - room.turnStartedAt > 8500;
         const staleHuman = !isAiTurn && now > room.turnDeadline + 2000;
         if (staleAi || staleHuman) {
           this.forceAdvanceDiscard(room, active.seatIndex);
@@ -533,7 +535,7 @@ export class RoomManager {
           const s = room.seats[idx];
           return !s.isAI && (!s.isManaged || room.pendingReactions.get(idx)?.canHu);
         });
-        const staleAiReact = !hasHuman && now - room.turnStartedAt > 3500;
+        const staleAiReact = !hasHuman && now - room.turnStartedAt > 5500;
         const staleHumanReact = hasHuman && now > room.turnDeadline + 2000;
         if (staleAiReact || staleHumanReact) {
           for (const seatIdx of room.pendingReactions.keys()) {
@@ -1400,8 +1402,7 @@ export class RoomManager {
           if (view.legalActions.length > 0) {
             const [pred] = await policy.predict([view]);
             if (room.turnId !== turnId || room.phase !== 'playing' || room.turnPhase !== 'qishou') return;
-            const fresh = this.getSeatActionSpace(room, seatIdx);
-            const action = decodeAction(fresh, pred.id);
+            const action = decodeAction(view, pred.id);
             this.aiPredictions++;
             this.answerQishou(room, action.type === 'qishou_hu');
             return;
@@ -1576,15 +1577,15 @@ export class RoomManager {
   private async executePolicyDiscardTurn(room: InternalRoom, turnId: number, seatIdx: number): Promise<void> {
     try {
       const policy = await this.resolveRoomAIPolicy(room);
+      if (
+        room.turnId !== turnId ||
+        room.phase !== 'playing' ||
+        room.turnPhase !== 'discard' ||
+        room.currentTurnSeat !== seatIdx
+      ) {
+        return;
+      }
       if (!policy) {
-        if (
-          room.turnId !== turnId ||
-          room.phase !== 'playing' ||
-          room.turnPhase !== 'discard' ||
-          room.currentTurnSeat !== seatIdx
-        ) {
-          return;
-        }
         this.executeRuleDiscardTurn(room, seatIdx);
         return;
       }
@@ -1605,7 +1606,6 @@ export class RoomManager {
       const pred = await predictWithThinking(
         policy,
         view,
-        false,
         cachedOrFresh,
         getSeatAIDifficulty(room.settings, seatIdx),
       );
@@ -1627,7 +1627,11 @@ export class RoomManager {
         ok = this.executeSelfHu(room, seatIdx);
       } else if (action.type === 'midway_sixi') {
         ok = this.executeSiXi(room, seatIdx, action.tile);
-        if (ok) this.scheduleAIMove(room, 2200);
+        if (ok) {
+          room.turnStartedAt = Date.now();
+          this.armDiscardSafetyTimer(room, seatIdx);
+          this.scheduleAIMove(room, 2200);
+        }
       } else if (action.type === 'pass') {
         this.passSelfHu(room, seat);
         ok = true;
@@ -1673,6 +1677,8 @@ export class RoomManager {
       }
       // AI 持有四张同暗牌时在自己回合触发四喜摇骰算分，留足摇骰仪式动画与语音播报时间后再继续打牌；绝不代真人自动点四喜。
       if (seat.isAI && selfOpts?.canMidwaySiXi && this.executeSiXi(room, seatIdx)) {
+        room.turnStartedAt = Date.now();
+        this.armDiscardSafetyTimer(room, seatIdx);
         this.scheduleAIMove(room, 2200);
         return;
       }
@@ -1714,11 +1720,6 @@ export class RoomManager {
     }
   }
 
-  /** AI 一选 / 读牌雷达统一共享同一份 Gen 4.2 旗舰模型实例，绝不重复加载第二份权重。 */
-  private async resolveGen4AdvisorPolicy(room: InternalRoom): Promise<GameAIPolicy | null> {
-    return this.resolveRoomAIPolicy(room);
-  }
-
   /** 供前端「AI 一选」按当前回合请求旗舰模型 Top-3 推荐及预期净分（仅限单人练习房，好友开黑禁用；优先复用本回合缓存推理）。 */
   async getAIAdviceForUser(
     roomCode: string,
@@ -1726,7 +1727,7 @@ export class RoomManager {
   ): Promise<AIAdviceResult | null> {
     const room = this.getRoom(roomCode);
     if (!room || room.phase !== 'playing' || !room.isSinglePlayer) return null;
-    const policy = await this.resolveGen4AdvisorPolicy(room);
+    const policy = await this.resolveRoomAIPolicy(room);
     if (!policy) return null;
     const seat = room.seats.find((s) => s.userId === userId);
     if (!seat) return null;
@@ -1744,7 +1745,7 @@ export class RoomManager {
     const seat = room.seats.find((s) => s.userId === userId);
     if (!seat) return null;
     const view = this.buildPlayerView(room, seat.seatIndex);
-    const policy = await this.resolveGen4AdvisorPolicy(room);
+    const policy = await this.resolveRoomAIPolicy(room);
     const table = policy?.table ?? this.aiPolicy?.table ?? loadOrBuildSuitTable();
     const radar = buildTileReadingRadar(view, table, { worlds: 16, turnId: room.turnId });
     if (!radar) return null;
@@ -1933,10 +1934,9 @@ export class RoomManager {
       `${labelType} · 骰子 ${dice[0]}+${dice[1]} · +${gained}分`,
       { dice },
     );
-    // 四喜修改了 sixiDeclaredTiles 且不递增 turnId，清空本回合预测缓存防止复用旧掩码
+    // 四喜修改了 sixiDeclaredTiles 且不递增 turnId，直接替换缓存对象使四喜前在途预测失效
     if (room.turnPredCache.turnId === room.turnId) {
-      room.turnPredCache.preds.clear();
-      room.turnPredCache.inFlight.clear();
+      room.turnPredCache = { turnId: -1, preds: new Map(), inFlight: new Map() };
     }
     this.broadcastState(room);
     return true;
@@ -2096,11 +2096,11 @@ export class RoomManager {
     }
 
     if (onnxSeats.length > 0) {
-      void this.resolvePolicyReactions(room, turnId, onnxSeats, hasHumanReactor, maxReactComplexity);
+      void this.resolvePolicyReactions(room, turnId, onnxSeats, maxReactComplexity);
       return;
     }
 
-    this.scheduleAIReactionResolution(room, turnId, hasHumanReactor, maxReactComplexity);
+    this.scheduleAIReactionResolution(room, turnId, maxReactComplexity);
   }
 
   /** 批量调用 ONNX 为响应阶段的所有电脑座位做吃/碰/杠/胡/过决策。 */
@@ -2108,7 +2108,6 @@ export class RoomManager {
     room: InternalRoom,
     turnId: number,
     seats: number[],
-    hasHumanReactor: boolean,
     baseComplexity: number,
   ): Promise<void> {
     let maxComplexity = Math.max(baseComplexity, 3);
@@ -2123,12 +2122,13 @@ export class RoomManager {
       : remainingSeats;
 
     if (needSeats.length === 0) {
-      this.scheduleAIReactionResolution(room, turnId, hasHumanReactor, maxComplexity);
+      this.scheduleAIReactionResolution(room, turnId, maxComplexity);
       return;
     }
 
     try {
       const policy = await this.resolveRoomAIPolicy(room);
+      if (room.turnId !== turnId || room.phase !== 'playing' || room.turnPhase !== 'react') return;
       if (policy) {
         const views = needSeats.map((s) => this.buildPlayerView(room, s));
         const rawPreds = await this.predictSeatsForTurn(room, policy, turnId, needSeats, views);
@@ -2137,7 +2137,7 @@ export class RoomManager {
         for (let i = 0; i < needSeats.length; i++) {
           if (room.submittedReactions.has(needSeats[i])) continue;
           const seatDiff = getSeatAIDifficulty(room.settings, needSeats[i]);
-          preds[i] = await predictWithThinking(policy, views[i], false, rawPreds[i], seatDiff);
+          preds[i] = await predictWithThinking(policy, views[i], rawPreds[i], seatDiff);
         }
         if (room.turnId !== turnId || room.phase !== 'playing' || room.turnPhase !== 'react') return;
         for (let i = 0; i < needSeats.length; i++) {
@@ -2178,14 +2178,13 @@ export class RoomManager {
       });
     }
 
-    this.scheduleAIReactionResolution(room, turnId, hasHumanReactor, maxComplexity);
+    this.scheduleAIReactionResolution(room, turnId, maxComplexity);
   }
 
   /** 若响应方全为电脑（或真人已提交响应/电脑已胡且无真人胡权），按自然节奏或即时结算响应。 */
   private scheduleAIReactionResolution(
     room: InternalRoom,
     turnId: number,
-    _hasHumanReactor: boolean,
     maxReactComplexity: number,
   ): void {
     const allSubmitted = room.submittedReactions.size === room.pendingReactions.size;
@@ -2578,13 +2577,11 @@ export class RoomManager {
             const pred = await predictWithThinking(
               policy,
               view,
-              false,
               undefined,
               getSeatAIDifficulty(room.settings, seatIdx),
             );
             if (room.turnId !== turnId || room.phase !== 'playing' || room.turnPhase !== 'haidi') return;
-            const fresh = this.getSeatActionSpace(room, seatIdx);
-            const action = decodeAction(fresh, pred.id);
+            const action = decodeAction(view, pred.id);
             this.aiPredictions++;
             this.answerSea(room, action.type === 'haidi');
             return;
@@ -3322,7 +3319,7 @@ export class RoomManager {
     try {
       await yieldEventLoop();
       if (stale()) return;
-      const policy = await this.resolveGen4AdvisorPolicy(room);
+      const policy = await this.resolveRoomAIPolicy(room);
       if (!policy || stale()) return;
       // 仅对当前阶段真正有合法动作的座位构建视角，不再白建其余 3 家视角
       const candidateSeats: number[] =

@@ -203,7 +203,7 @@ export default function App() {
   const [handTileAnchors, setHandTileAnchors] = useState<ProjectedHandTileAnchor[]>([]);
   const [centerDialAnchor, setCenterDialAnchor] = useState<ProjectedCenterDialAnchor | null>(null);
   const [selectedHandKey, setSelectedHandKey] = useState<string | null>(null);
-  const [hoveredHandKey, setHoveredHandKey] = useState<string | null>(null);
+  const [sceneLoadError, setSceneLoadError] = useState(false);
   const [focusMode, setFocusMode] = useState(false);
   const [skipChiPeng, setSkipChiPeng] = useState(false);
   const [managedMode, setManagedMode] = useState(false);
@@ -219,7 +219,6 @@ export default function App() {
     virtualLandscape,
     enterImmersiveLandscape,
     toggleFullscreen,
-    toggleVirtualLandscape,
   } = useMobileFullscreenLandscape();
 
   // 弹窗状态
@@ -254,6 +253,8 @@ export default function App() {
   const backgroundCoveredRef = useRef(false);
   const backgroundPausedRef = useRef(false);
   const labelsEnabledRef = useRef(true);
+  const tingMarkersRef = useRef(false);
+  const titleOverviewRef = useRef(false);
 
   userRef.current = user;
   roomRef.current = roomState;
@@ -270,6 +271,7 @@ export default function App() {
   }, [virtualLandscape]);
 
   const handleTingMarkersChange = useCallback((active: boolean) => {
+    tingMarkersRef.current = active;
     sceneRef.current?.setTingMarkersVisible(active);
   }, []);
 
@@ -345,7 +347,11 @@ export default function App() {
       type === 'room:settings' ||
       type.startsWith('fight:');
 
-    if (type === 'game:discard' || type === 'game:self_action' || type === 'game:react') {
+    const isMidwaySiXi = type === 'game:self_action' && payload.action === 'midway_sixi';
+    if (
+      (type === 'game:discard' || type === 'game:self_action' || type === 'game:react') &&
+      !isMidwaySiXi
+    ) {
       const now = Date.now();
       if (inFlightRef.current && inFlightRef.current.turnId === curTurnId && inFlightRef.current.expiresAt > now) {
         return null;
@@ -387,6 +393,16 @@ export default function App() {
     [sendWs],
   );
 
+  const applySceneSettings = useCallback((ctrl: MahjongSceneController, s: GameSettings) => {
+    ctrl.setCameraPreset(s.cameraPreset);
+    ctrl.setCamera25dHeight(s.camera25dHeight);
+    ctrl.setTileBackStyle(s.tileBackStyle);
+    ctrl.setHandScale(s.handScale);
+    ctrl.setQuality(s.quality);
+    ctrl.setSameTileHighlight(s.sameTileHighlight);
+    ctrl.setAnimationsEnabled(s.animationsEnabled);
+  }, []);
+
   // 同步设置到音频、语音与 3D 场景控制器
   useEffect(() => {
     teahouseAudio.setMix({
@@ -396,17 +412,8 @@ export default function App() {
       muted: settings.muted,
     });
     voiceManager.setDialect(settings.dialect === 'changsha');
-    const ctrl = sceneRef.current;
-    if (ctrl) {
-      ctrl.setCameraPreset(settings.cameraPreset);
-      ctrl.setCamera25dHeight(settings.camera25dHeight);
-      ctrl.setTileBackStyle(settings.tileBackStyle);
-      ctrl.setHandScale(settings.handScale);
-      ctrl.setQuality(settings.quality);
-      ctrl.setSameTileHighlight(settings.sameTileHighlight);
-      ctrl.setAnimationsEnabled(settings.animationsEnabled);
-    }
-  }, [settings]);
+    if (sceneRef.current) applySceneSettings(sceneRef.current, settings);
+  }, [settings, applySceneSettings]);
 
   // 异步动态加载 3D WebGL 茶馆画布，避免首屏登录/标题面板被 950KB Three.js 阻塞
   useEffect(() => {
@@ -415,127 +422,124 @@ export default function App() {
     let disposed = false;
     let ctrl: MahjongSceneController | null = null;
 
-    void import('./engine/mahjongSceneController').then(({ MahjongSceneController: SceneCtrl }) => {
-      if (disposed || !canvasMountRef.current) return;
-      ctrl = new SceneCtrl(canvasMountRef.current, {
-        onSelectHandTile: (index, _code, isDrawn) => {
-          setManagedMode(false);
-          const key = isDrawn ? 'drawn' : `h:${index}`;
-          setSelectedHandKey(key);
-        },
-        onCancelSelection: () => {
-          setSelectedHandKey(null);
-        },
-        onEmptyTableClick: () => {
-          setFightTarget(null);
-          setDismissPopoversSeq((n) => n + 1);
-        },
-        onDiscardHandTile: (code) => {
-          const reqId = sendWs({ type: 'game:discard', tile: code });
-          if (!reqId) return false;
-          setManagedMode(false);
-          setSelectedHandKey(null);
-          return true;
-        },
-        onClickOpponentCat: (serverSeat) => {
-          const rm = roomRef.current;
-          if (!rm) return;
-          if (rm.viewerRole === 'player' && serverSeat === rm.viewerSeat) return;
-          const p = rm.players[serverSeat];
-          if (!p) return;
-          // 等待开局时没有互动菜单，点猫直接丢纸团
-          if (rm.phase === 'lobby') {
-            sendWs({ type: 'fight:trigger', move: 'paper_ball', targetType: 'seat', targetId: String(serverSeat) });
-            return;
-          }
-          setFightTarget({ type: 'seat', id: String(serverSeat), name: p.catConfig.name });
-        },
-        onClickSpectatorCat: (specId) => {
-          const rm = roomRef.current;
-          const sp = rm?.spectators.find((s) => s.id === specId);
-          if (!sp) return;
-          setFightTarget({ type: 'spectator', id: sp.id, name: sp.catConfig.name });
-        },
-        onSpectatorMoveEmit: (x, z, rotY, jumping) => {
-          sendWs({ type: 'spectator:move', x, z, rotY, jumping });
-        },
-        onLabelsProjected: (nextLabels) => {
-          setLabels(nextLabels);
-        },
-        onHandTopProjected: (bottomPx) => {
-          setHandActionBottomPx(bottomPx);
-        },
-        onHandTilesProjected: (anchors) => {
-          setHandTileAnchors(anchors);
-        },
-        onCenterDialProjected: (anchor) => {
-          setCenterDialAnchor(anchor);
-        },
-        onHoverHandTile: (handKey) => {
-          setHoveredHandKey(handKey);
-        },
-        onCamera25dHeightChange: (height) => {
-          updateSettings({ camera25dHeight: height });
-        },
-      });
-      const curSettings = settingsRef.current;
-      ctrl.setCameraPreset(curSettings.cameraPreset);
-      ctrl.setCamera25dHeight(curSettings.camera25dHeight);
-      ctrl.setTileBackStyle(curSettings.tileBackStyle);
-      ctrl.setHandScale(curSettings.handScale);
-      ctrl.setQuality(curSettings.quality);
-      ctrl.setSameTileHighlight(curSettings.sameTileHighlight);
-      ctrl.setAnimationsEnabled(curSettings.animationsEnabled);
-      ctrl.setStageRotated90(virtualLandscapeRef.current);
-      ctrl.setBackgroundCovered(backgroundCoveredRef.current);
-      ctrl.setBackgroundPaused(backgroundPausedRef.current);
-      ctrl.setLabelsEnabled(labelsEnabledRef.current);
-      ctrl.setSelectedHandKey(selectedKeyRef.current);
-      sceneRef.current = ctrl;
-      if (roomRef.current) {
-        ctrl.syncRoomState(roomRef.current, userRef.current?.id ?? null, { silent: true });
-      }
+    void import('./engine/mahjongSceneController')
+      .then(({ MahjongSceneController: SceneCtrl }) => {
+        if (disposed || !canvasMountRef.current) return;
+        setSceneLoadError(false);
+        ctrl = new SceneCtrl(canvasMountRef.current, {
+          onSelectHandTile: (index, _code, isDrawn) => {
+            setManagedMode(false);
+            const key = isDrawn ? 'drawn' : `h:${index}`;
+            setSelectedHandKey(key);
+          },
+          onCancelSelection: () => {
+            setSelectedHandKey(null);
+          },
+          onEmptyTableClick: () => {
+            setFightTarget(null);
+            setDismissPopoversSeq((n) => n + 1);
+          },
+          onDiscardHandTile: (code) => {
+            const reqId = sendWs({ type: 'game:discard', tile: code });
+            if (!reqId) return false;
+            setManagedMode(false);
+            setSelectedHandKey(null);
+            return true;
+          },
+          onClickOpponentCat: (serverSeat) => {
+            const rm = roomRef.current;
+            if (!rm) return;
+            if (rm.viewerRole === 'player' && serverSeat === rm.viewerSeat) return;
+            const p = rm.players[serverSeat];
+            if (!p) return;
+            // 等待开局时没有互动菜单，点猫直接丢纸团
+            if (rm.phase === 'lobby') {
+              sendWs({ type: 'fight:trigger', move: 'paper_ball', targetType: 'seat', targetId: String(serverSeat) });
+              return;
+            }
+            setFightTarget({ type: 'seat', id: String(serverSeat), name: p.catConfig.name });
+          },
+          onClickSpectatorCat: (specId) => {
+            const rm = roomRef.current;
+            const sp = rm?.spectators.find((s) => s.id === specId);
+            if (!sp) return;
+            setFightTarget({ type: 'spectator', id: sp.id, name: sp.catConfig.name });
+          },
+          onLabelsProjected: (nextLabels) => {
+            setLabels(nextLabels);
+          },
+          onHandTopProjected: (bottomPx) => {
+            setHandActionBottomPx(bottomPx);
+          },
+          onHandTilesProjected: (anchors) => {
+            setHandTileAnchors(anchors);
+          },
+          onCenterDialProjected: (anchor) => {
+            setCenterDialAnchor(anchor);
+          },
+          onCamera25dHeightChange: (height) => {
+            updateSettings({ camera25dHeight: height });
+          },
+        });
+        applySceneSettings(ctrl, settingsRef.current);
+        ctrl.setStageRotated90(virtualLandscapeRef.current);
+        ctrl.setBackgroundCovered(backgroundCoveredRef.current);
+        ctrl.setBackgroundPaused(backgroundPausedRef.current);
+        ctrl.setLabelsEnabled(labelsEnabledRef.current);
+        ctrl.setTingMarkersVisible(tingMarkersRef.current);
+        ctrl.setTitleOverview(titleOverviewRef.current);
+        ctrl.setSelectedHandKey(selectedKeyRef.current);
+        sceneRef.current = ctrl;
+        if (roomRef.current) {
+          ctrl.syncRoomState(roomRef.current, userRef.current?.id ?? null, { silent: true });
+        }
 
-      if (import.meta.env.DEV) {
-        const qaWindow = window as unknown as {
-          __YUELU_QA__?: {
-            getRenderStats: () => ReturnType<MahjongSceneController['getRenderStats']>;
-            injectState: (state: RoomStateSnapshot | null, mockUser?: UserProfile) => void;
-            disconnectLiveWs: () => void;
-            setCamera: (preset: CameraPreset) => void;
-            openSettings: (open: boolean) => void;
+        if (import.meta.env.DEV) {
+          const qaWindow = window as unknown as {
+            __YUELU_QA__?: {
+              getRenderStats: () => ReturnType<MahjongSceneController['getRenderStats']>;
+              injectState: (state: RoomStateSnapshot | null, mockUser?: UserProfile) => void;
+              disconnectLiveWs: () => void;
+              setCamera: (preset: CameraPreset) => void;
+              openSettings: (open: boolean) => void;
+            };
           };
-        };
-        qaWindow.__YUELU_QA__ = {
-          getRenderStats: () => ctrl!.getRenderStats(),
-          disconnectLiveWs: () => {
-            activeSessionRef.current = null;
-            if (wsReconnectRef.current) {
-              clearTimeout(wsReconnectRef.current);
-              wsReconnectRef.current = null;
-            }
-            if (wsPingRef.current) {
-              clearInterval(wsPingRef.current);
-              wsPingRef.current = null;
-            }
-            if (wsRef.current) {
-              const old = wsRef.current;
-              wsRef.current = null;
-              old.onclose = null;
-              old.close();
-            }
-          },
-          injectState: (state, mockUser) => {
-            if (mockUser) setUser(mockUser);
-            setRoomState(state);
-            if (state) ctrl!.syncRoomState(state, mockUser?.id ?? userRef.current?.id ?? null);
-            else ctrl!.setMode('title');
-          },
-          setCamera: (preset) => updateSettings({ cameraPreset: preset }),
-          openSettings: (open) => setShowSettingsModal(open),
-        };
-      }
-    });
+          qaWindow.__YUELU_QA__ = {
+            getRenderStats: () => ctrl!.getRenderStats(),
+            disconnectLiveWs: () => {
+              activeSessionRef.current = null;
+              if (wsReconnectRef.current) {
+                clearTimeout(wsReconnectRef.current);
+                wsReconnectRef.current = null;
+              }
+              if (wsPingRef.current) {
+                clearInterval(wsPingRef.current);
+                wsPingRef.current = null;
+              }
+              if (wsRef.current) {
+                const old = wsRef.current;
+                wsRef.current = null;
+                old.onclose = null;
+                old.close();
+              }
+            },
+            injectState: (state, mockUser) => {
+              if (mockUser) setUser(mockUser);
+              setRoomState(state);
+              if (state) ctrl!.syncRoomState(state, mockUser?.id ?? userRef.current?.id ?? null);
+              else ctrl!.setMode('title');
+            },
+            setCamera: (preset) => updateSettings({ cameraPreset: preset }),
+            openSettings: (open) => setShowSettingsModal(open),
+          };
+        }
+      })
+      .catch((err) => {
+        if (!disposed) {
+          console.error('[App] Failed to load 3D scene module:', err);
+          setSceneLoadError(true);
+        }
+      });
 
     return () => {
       disposed = true;
@@ -547,12 +551,13 @@ export default function App() {
   }, [sendWs, updateSettings]);
 
   const handleDiscardTile = useCallback(
-    (code: TileCode) => {
+    (code: TileCode): boolean => {
       const reqId = sendWs({ type: 'game:discard', tile: code });
-      if (!reqId) return;
+      if (!reqId) return false;
       setManagedMode(false);
       sceneRef.current?.startLocalDiscard(code, selectedKeyRef.current);
       setSelectedHandKey(null);
+      return true;
     },
     [sendWs],
   );
@@ -696,7 +701,8 @@ export default function App() {
           const nextState = msg.state as RoomStateSnapshot;
           if (
             prevRoom?.turnId !== nextState.turnId ||
-            prevRoom?.phase !== nextState.phase
+            prevRoom?.phase !== nextState.phase ||
+            prevRoom?.lastAnim?.id !== nextState.lastAnim?.id
           ) {
             inFlightRef.current = null;
           }
@@ -884,8 +890,10 @@ export default function App() {
         const res = await api.getMe();
         if (cancelled) return;
         if (res.user && res.token) {
-          setAuthToken(res.token);
-          setUser((prev) => prev ?? res.user);
+          if (!userRef.current) {
+            setAuthToken(res.token);
+            setUser(res.user);
+          }
           if (autostart) {
             const created = await api.createRoom({
               isSinglePlayer: true,
@@ -893,7 +901,7 @@ export default function App() {
             });
             connectAndJoinRoom(created.roomCode, false);
           }
-        } else if (autostart) {
+        } else if (autostart && !userRef.current) {
           const demo = await api.quickDemo();
           if (cancelled) return;
           setAuthToken(demo.token);
@@ -928,8 +936,15 @@ export default function App() {
             fbUser.getIdToken(),
           ]);
           if (cancelled) return;
+          // 若用户在此期间已手动登录本地账号或已进入房间，不再用云端会话中途顶号
+          if (roomRef.current || (userRef.current && userRef.current.id !== fbUser.uid && !userRef.current.id.startsWith('u_guest_'))) {
+            return;
+          }
           const synced = await api.syncFirebaseSession({ ...cloudProfile, idToken });
           if (cancelled) return;
+          if (roomRef.current || (userRef.current && userRef.current.id !== synced.user.id && !userRef.current.id.startsWith('u_guest_'))) {
+            return;
+          }
           setAuthToken(synced.token);
           setUser(synced.user);
         } catch (err) {
@@ -1264,12 +1279,13 @@ export default function App() {
   const handleOpenSettings = useCallback(() => setShowSettingsModal(true), []);
   const handleOpenPause = useCallback(() => setShowPauseModal(true), []);
   const handleSelfAction = useCallback(
-    (action: string, tile?: TileCode) => sendWs({ type: 'game:self_action', action, tile }),
+    (action: string, tile?: TileCode): boolean =>
+      Boolean(sendWs({ type: 'game:self_action', action, tile })),
     [sendWs],
   );
   const handleReactAction = useCallback(
-    (action: string, chiPair?: [TileCode, TileCode]) =>
-      sendWs({ type: 'game:react', action, chiPair }),
+    (action: string, chiPair?: [TileCode, TileCode]): boolean =>
+      Boolean(sendWs({ type: 'game:react', action, chiPair })),
     [sendWs],
   );
   const handleTriggerFight = useCallback(
@@ -1290,7 +1306,7 @@ export default function App() {
     [sendWs],
   );
   const handleSelectSpectatorSeat = useCallback(
-    (seat: number) => sendWs({ type: 'spectator:seat', seat }),
+    (seat: number): boolean => Boolean(sendWs({ type: 'spectator:seat', seat })),
     [sendWs],
   );
   const handleToggleSkipChiPeng = useCallback(() => setSkipChiPeng((v) => !v), []);
@@ -1345,6 +1361,18 @@ export default function App() {
     >
       {/* 全屏 3D 岳麓茶馆实时场景 */}
       <div ref={canvasMountRef} data-testid="teahouse-canvas" className="fixed inset-0 z-0 h-full w-full" />
+      {sceneLoadError && (
+        <div className="fixed bottom-4 left-1/2 z-50 flex -translate-x-1/2 items-center gap-3 rounded-xl border border-[#d69c5b]/70 bg-[#24140d]/95 px-4 py-2.5 text-xs text-[#f8e7c8] shadow-2xl">
+          <span>3D 牌桌模块加载失败（可能刚发布新版本）</span>
+          <button
+            type="button"
+            onClick={() => window.location.reload()}
+            className="th-btn-primary rounded-md px-3 py-1 text-xs font-bold"
+          >
+            刷新重试
+          </button>
+        </div>
+      )}
 
       {/* 极简开关式 WebGPU/WebGL 2 性能监控浮层（生产环境默认关闭，可在设置开启或点击关闭） */}
       {showPerfMonitor && (
@@ -1563,7 +1591,13 @@ export default function App() {
           {/* 右下 / 右中主操作区：让茶馆牌桌居中通透呈现 */}
           <div className="flex min-h-0 flex-1 items-center justify-end">
             <div className="th-title-actions pointer-events-auto max-h-full w-full max-w-[390px] overflow-y-auto overscroll-contain rounded-xl teahouse-scroll">
-              <TitlePanel loggedIn={!!user} onCollapse={(collapsed) => sceneRef.current?.setTitleOverview(collapsed)}>
+              <TitlePanel
+                loggedIn={!!user}
+                onCollapse={(collapsed) => {
+                  titleOverviewRef.current = collapsed;
+                  sceneRef.current?.setTitleOverview(collapsed);
+                }}
+              >
               {!authChecked ? (
                 <div className="p-6 text-center text-sm text-[#cbb38e]">
                   正在推开岳麓茶馆木门...
@@ -1844,9 +1878,9 @@ export default function App() {
           aiProfiles={aiProfiles}
           collapsed={lobbyCollapsed}
           onCollapsedChange={setLobbyCollapsed}
-          onSelectSeat={(seat) => sendWs({ type: 'room:seat', seat })}
+          onSelectSeat={(seat) => Boolean(sendWs({ type: 'room:seat', seat }))}
           onUpdateSettings={handleUpdateRoomSettings}
-          onStartMatch={() => sendWs({ type: 'room:start' })}
+          onStartMatch={() => Boolean(sendWs({ type: 'room:start' }))}
           onLeave={handleLeaveRoom}
           onThrowPaper={(seat) =>
             sendWs({ type: 'fight:trigger', move: 'paper_ball', targetType: 'seat', targetId: String(seat) })
@@ -1858,14 +1892,12 @@ export default function App() {
       {roomState && roomState.phase !== 'lobby' && user && (
         <GameHud
           room={roomState}
-          myUserId={user.id}
           gangAction={roomState.phase === 'playing' ? gangAction : null}
           labels={labels}
           handActionBottomPx={handActionBottomPx}
           handTileAnchors={handTileAnchors}
           centerDialAnchor={centerDialAnchor}
           selectedHandKey={selectedHandKey}
-          hoveredHandKey={hoveredHandKey}
           onTingMarkersChange={handleTingMarkersChange}
           cameraPreset={settings.cameraPreset}
           camera25dHeight={settings.camera25dHeight}
@@ -1902,10 +1934,7 @@ export default function App() {
           onToggleSkipChiPeng={handleToggleSkipChiPeng}
           onToggleManagedMode={handleToggleManagedMode}
           isFullscreen={isFullscreen}
-          isTouchMobile={isTouchMobile}
-          virtualLandscape={virtualLandscape}
           onToggleFullscreen={toggleFullscreen}
-          onToggleVirtualLandscape={toggleVirtualLandscape}
           connectionStatus={connectionStatus}
           onManualReconnect={handleManualReconnect}
           onShowNameplatesChange={handleShowNameplatesChange}

@@ -67,7 +67,7 @@ function drawGrain(ctx: CanvasRenderingContext2D, width: number, height: number,
 }
 
 /** 每块板有独立的明暗和断面，重复纹理左右切口来自同一块板。 */
-function createWoodPlankTexture(): { colorTex: THREE.CanvasTexture; bumpTex: THREE.CanvasTexture } {
+function createWoodPlankTexture(): THREE.CanvasTexture {
   const c = document.createElement('canvas');
   const size = 1024;
   c.width = c.height = size;
@@ -108,8 +108,7 @@ function createWoodPlankTexture(): { colorTex: THREE.CanvasTexture; bumpTex: THR
   colorTex.colorSpace = THREE.SRGBColorSpace;
   colorTex.wrapS = colorTex.wrapT = THREE.RepeatWrapping;
   colorTex.repeat.set(4, 4);
-  // 复用同一张 1024² 木板贴图作为 bumpMap，避免额外上传 ~5.3–10.7 MB 重复显存
-  return { colorTex, bumpTex: colorTex };
+  return colorTex;
 }
 
 /** 横竖扶手沿木料长度展开同一张纹理。 */
@@ -673,7 +672,7 @@ export function buildTeahouseScene(scene: THREE.Scene, maxAnisotropy: number): T
   };
 
   // ==================== 茶馆木地板与围护建筑 ====================
-  const { colorTex: woodTex, bumpTex: woodBump } = createWoodPlankTexture();
+  const woodTex = createWoodPlankTexture();
   woodTex.anisotropy = Math.min(8, maxAnisotropy);
   const floorLight = createWindowLightMap();
   textures.push(woodTex, floorLight);
@@ -684,7 +683,7 @@ export function buildTeahouseScene(scene: THREE.Scene, maxAnisotropy: number): T
       map: woodTex,
       lightMap: floorLight,
       lightMapIntensity: 5.4,
-      bumpMap: woodBump,
+      bumpMap: woodTex,
       bumpScale: 0.006,
       roughness: 0.62,
       metalness: 0.02,
@@ -1627,7 +1626,7 @@ export function buildTeahouseScene(scene: THREE.Scene, maxAnisotropy: number): T
     },
     setMaxAnisotropy(maxAniso) {
       const capped = Math.min(8, Math.max(1, maxAniso));
-      woodTex.anisotropy = woodBump.anisotropy = capped;
+      woodTex.anisotropy = capped;
       bambooWinTex.anisotropy = capped;
       mahoganyTex.anisotropy = capped;
       feltTex.anisotropy = capped;

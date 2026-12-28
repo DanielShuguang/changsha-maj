@@ -239,7 +239,6 @@ export async function buildAIAdvice(
 export async function predictWithThinking(
   policy: GameAIPolicy,
   view: PlayerView,
-  _thinkingMode: boolean | 'auto' = false,
   existingPred?: GameAIPrediction,
   difficulty: AIProfileId = DEFAULT_AI_DIFFICULTY,
 ): Promise<GameAIPrediction> {
@@ -417,7 +416,7 @@ export async function loadDefaultGamePolicy(): Promise<GameAIPolicy | null> {
   for (const target of candidates) {
     const { modelPath, infoPath } = resolveModelFiles(target);
     if (existsSync(modelPath) && existsSync(infoPath)) {
-      const handle = await loadNodePolicy(target, { threads: 2 });
+      const handle = await loadNodePolicy(target);
       return wrapNodePolicy(handle);
     }
   }

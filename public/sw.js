@@ -1,5 +1,14 @@
-const CACHE_NAME = 'yuelu-teahouse-shell-v2';
+const CACHE_NAME = 'yuelu-teahouse-shell-v3';
+const MAX_ASSET_CACHE_ENTRIES = 48;
 const SHELL_ASSETS = ['/manifest.webmanifest', '/icon.svg', '/pwa-192x192.png', '/pwa-512x512.png'];
+
+async function pruneAssetCache(cache) {
+  const keys = await cache.keys();
+  const assetKeys = keys.filter((k) => new URL(k.url).pathname.startsWith('/assets/'));
+  if (assetKeys.length <= MAX_ASSET_CACHE_ENTRIES) return;
+  const overflow = assetKeys.length - MAX_ASSET_CACHE_ENTRIES;
+  await Promise.all(assetKeys.slice(0, overflow).map((k) => cache.delete(k)));
+}
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -32,9 +41,13 @@ self.addEventListener('fetch', (event) => {
       caches.match(req).then((cached) => {
         if (cached) return cached;
         return fetch(req).then((res) => {
-          if (res.ok && res.type === 'basic') {
+          const ct = (res.headers.get('content-type') || '').toLowerCase();
+          if (res.status === 200 && res.type === 'basic' && !ct.includes('text/html')) {
             const copy = res.clone();
-            void caches.open(CACHE_NAME).then((cache) => cache.put(req, copy));
+            void caches
+              .open(CACHE_NAME)
+              .then((cache) => cache.put(req, copy).then(() => pruneAssetCache(cache)))
+              .catch(() => undefined);
           }
           return res;
         });
@@ -48,9 +61,12 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(
       fetch(req)
         .then((res) => {
-          if (res.ok) {
+          if (res.status === 200 && res.type === 'basic') {
             const copy = res.clone();
-            void caches.open(CACHE_NAME).then((cache) => cache.put('/', copy));
+            void caches
+              .open(CACHE_NAME)
+              .then((cache) => cache.put('/', copy))
+              .catch(() => undefined);
           }
           return res;
         })

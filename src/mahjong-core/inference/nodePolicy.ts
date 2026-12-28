@@ -76,16 +76,20 @@ function readModelBytes(modelPath: string): Uint8Array {
 
 /**
  * 将纯 TS/Wasm ONNX 推理卸载到独立 worker_threads，确保 AI 思考（20~70ms）完全不阻塞主线程 WS/HTTP 事件循环。
- * 空闲时自动 unref 防止挂住脚本/测试进程，请求期间自动 ref。
+ * 空闲时自动 unref 防止挂住脚本/测试进程，请求期间自动 ref；运行期若 Worker 异常退出可按需拉起或降级主线程。
  */
-export function createWorkerPureOnnxRuntime(): Runtime<PureOnnxTensor> {
+export function createWorkerPureOnnxRuntime(reloadBytes?: () => Uint8Array): Runtime<PureOnnxTensor> {
   return {
     Tensor: PureOnnxTensor,
     InferenceSession: {
       async create(bytes: Uint8Array) {
-        const worker = new Worker(new URL('./policyWorker.ts', import.meta.url));
+        let released = false;
+        let fallbackSession: Awaited<ReturnType<ReturnType<typeof createPureOnnxRuntime>['InferenceSession']['create']>> | null = null;
+        let respawnPromise: Promise<void> | null = null;
+
+        let worker: Worker | null = null;
         let nextId = 1;
-        let terminated = false;
+        let workerAlive = false;
         const pending = new Map<number, { resolve: (val: unknown) => void; reject: (err: Error) => void }>();
 
         const settleAll = (err: Error) => {
@@ -93,67 +97,120 @@ export function createWorkerPureOnnxRuntime(): Runtime<PureOnnxTensor> {
           pending.clear();
         };
 
-        worker.on('message', (msg: { type: string; id: number; outputs?: Array<{ name: string; data: Float32Array; dims: number[] }>; message?: string }) => {
-          const entry = pending.get(msg.id);
-          if (!entry) return;
-          pending.delete(msg.id);
-          if (pending.size === 0 && !terminated) worker.unref();
-          if (msg.type === 'err') {
-            entry.reject(new Error(msg.message || 'ONNX Worker 推理异常'));
-          } else if (msg.type === 'runResult') {
-            const out: Record<string, PureOnnxTensor> = {};
-            for (const o of msg.outputs ?? []) {
-              out[o.name] = new PureOnnxTensor('float32', o.data, o.dims);
-            }
-            entry.resolve(out);
-          } else {
-            entry.resolve(undefined);
-          }
-        });
-        worker.on('error', (err) => {
-          settleAll(err instanceof Error ? err : new Error(String(err)));
-        });
-        worker.on('exit', (code) => {
-          terminated = true;
-          if (pending.size > 0) settleAll(new Error(`ONNX Worker 提前退出 (code=${code})`));
-        });
-
-        const request = <T>(payload: Record<string, unknown>): Promise<T> => {
-          if (terminated) return Promise.reject(new Error('ONNX Worker 已释放'));
+        const sendToWorker = <T>(w: Worker, payload: Record<string, unknown>): Promise<T> => {
           const id = nextId++;
-          worker.ref();
+          w.ref();
           return new Promise<T>((resolve, reject) => {
             pending.set(id, { resolve: resolve as (val: unknown) => void, reject });
-            worker.postMessage({ ...payload, id });
+            try {
+              w.postMessage({ ...payload, id });
+            } catch (err) {
+              pending.delete(id);
+              if (pending.size === 0 && workerAlive) w.unref();
+              reject(err instanceof Error ? err : new Error(String(err)));
+            }
           });
         };
 
-        try {
-          await request<void>({ type: 'init', bytes });
-        } catch (err) {
-          terminated = true;
-          await worker.terminate().catch(() => {});
-          throw err;
-        }
+        const spawnWorker = async (modelBytes: Uint8Array): Promise<void> => {
+          const w = new Worker(new URL('./policyWorker.ts', import.meta.url));
+          worker = w;
+          workerAlive = true;
+
+          w.on('message', (msg: { type: string; id: number; outputs?: Array<{ name: string; data: Float32Array; dims: number[] }>; message?: string }) => {
+            const entry = pending.get(msg.id);
+            if (!entry) return;
+            pending.delete(msg.id);
+            if (pending.size === 0 && workerAlive && worker === w) w.unref();
+            if (msg.type === 'err') {
+              entry.reject(new Error(msg.message || 'ONNX Worker 推理异常'));
+            } else if (msg.type === 'runResult') {
+              const out: Record<string, PureOnnxTensor> = {};
+              for (const o of msg.outputs ?? []) {
+                out[o.name] = new PureOnnxTensor('float32', o.data, o.dims);
+              }
+              entry.resolve(out);
+            } else {
+              entry.resolve(undefined);
+            }
+          });
+          w.on('error', (err) => {
+            if (worker !== w) return;
+            workerAlive = false;
+            settleAll(err instanceof Error ? err : new Error(String(err)));
+          });
+          w.on('exit', (code) => {
+            if (worker !== w) return;
+            workerAlive = false;
+            worker = null;
+            if (pending.size > 0) settleAll(new Error(`ONNX Worker 提前退出 (code=${code})`));
+          });
+
+          try {
+            await sendToWorker<void>(w, { type: 'init', bytes: modelBytes });
+          } catch (err) {
+            workerAlive = false;
+            if (worker === w) worker = null;
+            await w.terminate().catch(() => {});
+            throw err;
+          }
+        };
+
+        const ensureReady = async (): Promise<void> => {
+          if (released) throw new Error('ONNX Worker 已释放');
+          if (fallbackSession || (worker && workerAlive)) return;
+          if (!reloadBytes) throw new Error('ONNX Worker 已异常退出');
+          if (!respawnPromise) {
+            respawnPromise = (async () => {
+              const freshBytes = reloadBytes();
+              try {
+                await spawnWorker(freshBytes);
+              } catch (err) {
+                console.warn('[nodePolicy] ONNX Worker 重建失败，降级进程内纯 TS 推理:', err instanceof Error ? err.message : err);
+                fallbackSession = await createPureOnnxRuntime().InferenceSession.create(freshBytes);
+              }
+            })().finally(() => {
+              respawnPromise = null;
+            });
+          }
+          await respawnPromise;
+        };
+
+        await spawnWorker(bytes);
 
         return {
           async run(feeds: Record<string, PureOnnxTensor>) {
+            await ensureReady();
+            if (fallbackSession) return fallbackSession.run(feeds);
+            const activeWorker = worker;
+            if (!activeWorker || !workerAlive) throw new Error('ONNX Worker 不可用');
             const feedList = Object.entries(feeds).map(([name, t]) => ({
               name,
               data: t.data,
               dims: t.dims,
             }));
-            return request<Record<string, PureOnnxTensor>>({ type: 'run', feeds: feedList });
+            return sendToWorker<Record<string, PureOnnxTensor>>(activeWorker, { type: 'run', feeds: feedList });
           },
           async release() {
-            if (terminated) return;
-            try {
-              await request<void>({ type: 'release' });
-            } catch {
-              // ignore release errors if worker already shutting down
+            if (released) return;
+            released = true;
+            if (fallbackSession) {
+              await fallbackSession.release();
+              fallbackSession = null;
             }
-            terminated = true;
-            await worker.terminate().catch(() => {});
+            const activeWorker = worker;
+            if (activeWorker) {
+              if (workerAlive) {
+                try {
+                  await sendToWorker<void>(activeWorker, { type: 'release' });
+                } catch {
+                  // ignore release errors if worker already shutting down
+                }
+              }
+              workerAlive = false;
+              worker = null;
+              await activeWorker.terminate().catch(() => {});
+            }
           },
         };
       },
@@ -164,7 +221,7 @@ export function createWorkerPureOnnxRuntime(): Runtime<PureOnnxTensor> {
 /** 在 Node 宿主中加载已校验的 ONNX 策略模型（默认通过 worker_threads 异步推理，异常时自动回退主线程纯 TS 引擎）。 */
 export async function loadNodePolicy(
   modelDirOrPath: string,
-  options: { table?: SuitTable; tablePath?: string; threads?: number; worker?: boolean } = {},
+  options: { table?: SuitTable; tablePath?: string; worker?: boolean } = {},
 ): Promise<NodePolicyHandle> {
   const { modelPath, infoPath } = resolveModelFiles(modelDirOrPath);
   if (!existsSync(modelPath)) throw new Error(`找不到 ONNX 模型文件: ${modelPath}`);
@@ -178,7 +235,12 @@ export async function loadNodePolicy(
   let policy: LoadedPolicy;
   if (useWorker) {
     try {
-      policy = await loadPolicy(createWorkerPureOnnxRuntime(), bytes, info, table);
+      policy = await loadPolicy(
+        createWorkerPureOnnxRuntime(() => readModelBytes(modelPath)),
+        bytes,
+        info,
+        table,
+      );
     } catch (err) {
       console.warn('[nodePolicy] worker_threads 初始化失败，自动回退进程内纯 TS 推理:', err instanceof Error ? err.message : err);
       policy = await loadPolicy(createPureOnnxRuntime(), bytes, info, table);

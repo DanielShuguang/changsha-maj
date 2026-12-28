@@ -3,105 +3,9 @@ import { clamp, color, dot, instancedDynamicBufferAttribute, mix, normalWorld, t
 import type { TileBackStyle, TileCode } from '../shared/types';
 import {
   clearTileFaceCanvasCache,
-  getTileBackDataUrl,
-  getTileFaceDataUrl,
   renderTileBackCanvas,
   renderTileFaceCanvas,
-  renderTileFacePreview,
-  TILE_FACE_HEIGHT,
-  TILE_FACE_WIDTH,
 } from './tileFace2d';
-
-export {
-  clearTileFaceCanvasCache,
-  getTileBackDataUrl,
-  getTileFaceDataUrl,
-  renderTileBackCanvas,
-  renderTileFaceCanvas,
-  renderTileFacePreview,
-  TILE_FACE_HEIGHT,
-  TILE_FACE_WIDTH,
-};
-
-/**
- * 渲染全部 27 张麻将牌的高清总览校验图（3 行 × 9 列：万、条、筒）。
- * 供开发验收与质量检查直接导出。
- */
-export function renderAllTilesPreviewSheet(): HTMLCanvasElement {
-  const cols = 9;
-  const rows = 3;
-  const tileW = 200;
-  const tileH = 262;
-  const gapX = 20;
-  const gapY = 38;
-  const padX = 48;
-  const padTop = 104;
-  const padBottom = 56;
-  const width = padX * 2 + cols * tileW + (cols - 1) * gapX;
-  const height = padTop + padBottom + rows * tileH + (rows - 1) * gapY;
-
-  const canvas = document.createElement('canvas');
-  canvas.width = width;
-  canvas.height = height;
-  const ctx = canvas.getContext('2d')!;
-
-  // 深胡桃木茶馆陈列底板
-  const bg = ctx.createLinearGradient(0, 0, 0, height);
-  bg.addColorStop(0, '#1e130c');
-  bg.addColorStop(1, '#120b07');
-  ctx.fillStyle = bg;
-  ctx.fillRect(0, 0, width, height);
-
-  ctx.strokeStyle = 'rgba(201, 164, 92, 0.45)';
-  ctx.lineWidth = 3;
-  ctx.strokeRect(18, 18, width - 36, height - 36);
-
-  ctx.fillStyle = '#f6ecd7';
-  ctx.font = '900 34px "Noto Serif SC", "Songti SC", serif';
-  ctx.textAlign = 'center';
-  ctx.fillText('岳麓茶馆 · 全部 27 种麻将牌高清校验总览（1024×1344 源纹理）', width / 2, 62);
-
-  const rowTitles = ['万字（0–8）', '条子（9–17 · 重点校验一条/六条/七条/八条/九条）', '筒子（18–26 · 重点校验六筒/七筒/八筒/九筒）'];
-  for (let row = 0; row < rows; row++) {
-    const yBase = padTop + row * (tileH + gapY);
-    ctx.fillStyle = '#d7b670';
-    ctx.font = 'bold 18px "Noto Sans SC", sans-serif';
-    ctx.textAlign = 'left';
-    ctx.fillText(rowTitles[row], padX, yBase - 12);
-
-    for (let col = 0; col < cols; col++) {
-      const code = row * 9 + col;
-      const x = padX + col * (tileW + gapX);
-      const y = yBase;
-
-      // 立体厚度底座
-      ctx.fillStyle = '#247353';
-      ctx.beginPath();
-      ctx.roundRect(x - 2, y + 6, tileW + 4, tileH + 4, 14);
-      ctx.fill();
-
-      ctx.fillStyle = '#d9cfb8';
-      ctx.beginPath();
-      ctx.roundRect(x, y + 3, tileW, tileH + 2, 13);
-      ctx.fill();
-
-      // 牌面原图
-      ctx.save();
-      ctx.beginPath();
-      ctx.roundRect(x, y, tileW, tileH, 12);
-      ctx.clip();
-      ctx.drawImage(renderTileFaceCanvas(code), x, y, tileW, tileH);
-      ctx.restore();
-
-      ctx.strokeStyle = 'rgba(70, 48, 28, 0.35)';
-      ctx.lineWidth = 1.5;
-      ctx.beginPath();
-      ctx.roundRect(x, y, tileW, tileH, 12);
-      ctx.stroke();
-    }
-  }
-  return canvas;
-}
 
 const ATLAS_W = 4096;
 const ATLAS_H = 2048;
@@ -379,18 +283,6 @@ export class TileResourcePool {
   getFaceGeometry(code: TileCode): THREE.BufferGeometry {
     const safe = Math.max(0, Math.min(26, Math.floor(code)));
     return this.faceGeometries[safe];
-  }
-
-  getFaceMaterial(_code?: TileCode): THREE.MeshBasicMaterial {
-    return this.faceMaterial;
-  }
-
-  getDisabledFaceMaterial(_code?: TileCode): THREE.MeshBasicMaterial {
-    return this.disabledFaceMaterial;
-  }
-
-  getHighlightFaceMaterial(_code?: TileCode): THREE.MeshBasicMaterial {
-    return this.highlightFaceMaterial;
   }
 
   /**

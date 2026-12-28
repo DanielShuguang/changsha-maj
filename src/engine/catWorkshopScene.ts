@@ -192,7 +192,7 @@ export class CatWorkshopScene {
       this.scene.remove(this.catRig.root);
       disposeCatRig(this.catRig);
     }
-    this.catRig = buildCatRig(config);
+    this.catRig = buildCatRig(config, true);
     this.catRig.root.position.set(0, 0, 0);
     this.scene.add(this.catRig.root);
     this.resetInteraction();

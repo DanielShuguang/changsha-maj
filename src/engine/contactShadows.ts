@@ -176,9 +176,7 @@ export class TileContactShadows {
       for (const tile of frame.children) {
         const body = tile.children[0] as THREE.Mesh | undefined;
         if (body?.geometry !== this.pool.bodyGeometry) continue;
-        // 已合批的原始牌身不可见，但其几何体在静态实例中仍然显示。
-        if (!body.visible) this.append(tile.matrixWorld);
-        else this.moving.push({ tile, y: NaN, tilt: NaN, visible: false });
+        this.moving.push({ tile, y: NaN, tilt: NaN, visible: false });
       }
     }
     this.staticCount = this.mesh.count;

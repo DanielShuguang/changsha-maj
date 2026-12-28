@@ -799,7 +799,12 @@ export async function createAppServer(options: AppServerOptions = {}) {
         }),
       );
       app.use((req, res, next) => {
-        if (req.method !== 'GET' || req.path.startsWith('/api') || req.path.startsWith('/ws')) {
+        if (
+          req.method !== 'GET' ||
+          req.path.startsWith('/api') ||
+          req.path.startsWith('/ws') ||
+          req.path.startsWith('/assets/')
+        ) {
           next();
           return;
         }
@@ -855,10 +860,19 @@ const isEntrypoint =
 
 if (isEntrypoint) {
   createAppServer()
-    .then(({ server }) => {
+    .then(({ server, close }) => {
       server.listen(PORT, '0.0.0.0', () => {
         console.log(`岳麓茶馆 · 3D长沙麻将 server running on http://0.0.0.0:${PORT}`);
       });
+      let shuttingDown = false;
+      const onSignal = (signal: string) => {
+        if (shuttingDown) return;
+        shuttingDown = true;
+        console.log(`收到 ${signal}，正在优雅关闭并刷盘...`);
+        void close().finally(() => process.exit(0));
+      };
+      process.once('SIGINT', () => onSignal('SIGINT'));
+      process.once('SIGTERM', () => onSignal('SIGTERM'));
     })
     .catch((err) => {
       console.error('Failed to start server:', err);

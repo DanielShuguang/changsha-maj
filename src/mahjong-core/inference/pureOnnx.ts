@@ -403,83 +403,52 @@ function sameDims(a: number[], b: number[]): boolean {
   return true;
 }
 
+function isTrailingOnes(big: number[], bigLen: number, small: number[], smallLen: number): boolean {
+  if (bigLen <= smallLen || bigLen % smallLen !== 0) return false;
+  let split = small.length;
+  while (split > 0 && small[split - 1] === 1) split--;
+  if (split <= 0 || split >= small.length) return false;
+  for (let i = 0; i < split; i++) {
+    if (big[i] !== small[i]) return false;
+  }
+  return true;
+}
+
+function isSuffixMatch(big: number[], bigLen: number, small: number[], smallLen: number): boolean {
+  const br = big.length;
+  const sr = small.length;
+  if (sr > br || bigLen <= smallLen || bigLen % smallLen !== 0) return false;
+  let start = 0;
+  while (start < sr && small[start] === 1) start++;
+  const sigLen = sr - start;
+  if (sigLen <= 0) return false;
+  for (let i = 0; i < sigLen; i++) {
+    if (big[br - sigLen + i] !== small[start + i]) return false;
+  }
+  return true;
+}
+
 /**
  * 快速判定两张量的常见广播模式（返回 0=同形, 1=标量B, 2=标量A, 3=尾部1重复B, 4=尾部1重复A,
  * 5=尾部后缀平铺B, 6=尾部后缀平铺A, 7=3D中轴通道B [N,C,L]&[1,C,1], 8=3D中轴通道A, 9=通用广播）。
  */
 function detectBroadcastMode(ad: number[], al: number, bd: number[], bl: number): number {
   if (al === bl && sameDims(ad, bd)) return 0;
-  if (bl === 1) return 1;
-  if (al === 1) return 2;
   const ar = ad.length;
   const br = bd.length;
+  if (bl === 1 && br <= ar) return 1;
+  if (al === 1 && ar <= br) return 2;
   if (ar === br) {
-    // 检查尾部 1 广播: a=[d0..dk, ...], b=[d0..dk, 1, 1]
-    if (al > bl && al % bl === 0) {
-      let split = br;
-      while (split > 0 && bd[split - 1] === 1) split--;
-      if (split > 0 && split < br) {
-        let match = true;
-        for (let i = 0; i < split; i++) {
-          if (ad[i] !== bd[i]) {
-            match = false;
-            break;
-          }
-        }
-        if (match) return 3;
-      }
-    }
-    if (bl > al && bl % al === 0) {
-      let split = ar;
-      while (split > 0 && ad[split - 1] === 1) split--;
-      if (split > 0 && split < ar) {
-        let match = true;
-        for (let i = 0; i < split; i++) {
-          if (ad[i] !== bd[i]) {
-            match = false;
-            break;
-          }
-        }
-        if (match) return 4;
-      }
-    }
+    if (isTrailingOnes(ad, al, bd, bl)) return 3;
+    if (isTrailingOnes(bd, bl, ad, al)) return 4;
     // 3D Conv 中轴通道广播: [N, C, L] op [1, C, 1]
     if (ar === 3) {
       if (bd[0] === 1 && bd[1] === ad[1] && bd[2] === 1) return 7;
       if (ad[0] === 1 && ad[1] === bd[1] && ad[2] === 1) return 8;
     }
   }
-  // 尾部后缀平铺广播: e.g. [N, L, D] op [D] / [1, D] / [1, 1, D]
-  if (al > bl && al % bl === 0) {
-    let bStart = 0;
-    while (bStart < br && bd[bStart] === 1) bStart++;
-    const sigLen = br - bStart;
-    if (sigLen > 0 && sigLen <= ar) {
-      let match = true;
-      for (let i = 0; i < sigLen; i++) {
-        if (ad[ar - sigLen + i] !== bd[bStart + i]) {
-          match = false;
-          break;
-        }
-      }
-      if (match) return 5;
-    }
-  }
-  if (bl > al && bl % al === 0) {
-    let aStart = 0;
-    while (aStart < ar && ad[aStart] === 1) aStart++;
-    const sigLen = ar - aStart;
-    if (sigLen > 0 && sigLen <= br) {
-      let match = true;
-      for (let i = 0; i < sigLen; i++) {
-        if (bd[br - sigLen + i] !== ad[aStart + i]) {
-          match = false;
-          break;
-        }
-      }
-      if (match) return 6;
-    }
-  }
+  if (isSuffixMatch(ad, al, bd, bl)) return 5;
+  if (isSuffixMatch(bd, bl, ad, al)) return 6;
   return 9;
 }
 
@@ -536,26 +505,7 @@ function addOp(a: InternalTensor, b: InternalTensor): InternalTensor {
     }
     return { data: out, dims: a.dims.slice(), dtype: 1 };
   }
-  const dims = broadcastShape(a.dims, b.dims);
-  const rank = dims.length;
-  const n = totalSize(dims);
-  const out = new Float32Array(n);
-  const sa = broadcastStrides(a.dims, rank);
-  const sb = broadcastStrides(b.dims, rank);
-  const so = stridesFor(dims);
-  for (let idx = 0; idx < n; idx++) {
-    let rem = idx;
-    let ia = 0;
-    let ib = 0;
-    for (let d = 0; d < rank; d++) {
-      const c = (rem / so[d]) | 0;
-      rem -= c * so[d];
-      ia += c * sa[d];
-      ib += c * sb[d];
-    }
-    out[idx] = ad[ia] + bd[ib];
-  }
-  return { data: out, dims, dtype: 1 };
+  return binaryOp(a, b, (x, y) => x + y);
 }
 
 /** 单态化乘法算子：消除 binaryOp 闭包回调与通用步长除法开销。 */
@@ -611,26 +561,7 @@ function mulOp(a: InternalTensor, b: InternalTensor): InternalTensor {
     }
     return { data: out, dims: a.dims.slice(), dtype: 1 };
   }
-  const dims = broadcastShape(a.dims, b.dims);
-  const rank = dims.length;
-  const n = totalSize(dims);
-  const out = new Float32Array(n);
-  const sa = broadcastStrides(a.dims, rank);
-  const sb = broadcastStrides(b.dims, rank);
-  const so = stridesFor(dims);
-  for (let idx = 0; idx < n; idx++) {
-    let rem = idx;
-    let ia = 0;
-    let ib = 0;
-    for (let d = 0; d < rank; d++) {
-      const c = (rem / so[d]) | 0;
-      rem -= c * so[d];
-      ia += c * sa[d];
-      ib += c * sb[d];
-    }
-    out[idx] = ad[ia] * bd[ib];
-  }
-  return { data: out, dims, dtype: 1 };
+  return binaryOp(a, b, (x, y) => x * y);
 }
 
 /** 单态化减法算子。 */
@@ -732,14 +663,14 @@ function binaryOp(
     for (let i = 0; i < out.length; i++) out[i] = fn(ad[i], bd[i]);
     return { data: out, dims: a.dims.slice(), dtype: outDtype };
   }
-  if (b.data.length === 1) {
+  if (b.data.length === 1 && b.dims.length <= a.dims.length) {
     const out = new Float32Array(a.data.length);
     const ad = a.data;
     const bv = b.data[0];
     for (let i = 0; i < out.length; i++) out[i] = fn(ad[i], bv);
     return { data: out, dims: a.dims.slice(), dtype: outDtype };
   }
-  if (a.data.length === 1) {
+  if (a.data.length === 1 && a.dims.length <= b.dims.length) {
     const out = new Float32Array(b.data.length);
     const av = a.data[0];
     const bd = b.data;
@@ -864,6 +795,7 @@ interface CompiledGraph {
   nodes: OnnxNode[];
   outputs: string[];
   freeAfterNode: string[][];
+  constBuffers: Set<Float32Array>;
 }
 
 /**
@@ -959,8 +891,14 @@ function compileGraph(graph: OnnxGraph, plan: PinnedWasmPlan | null): CompiledGr
         if (
           srcT &&
           srcT.dims.length === 2 &&
+          srcT.dims[0] * srcT.dims[1] >= 2048 &&
           cons.length > 0 &&
-          cons.every((c) => isPinnedB(c, outName) && (c.op !== 'Gemm' || srcT.dims[0] * srcT.dims[1] >= 2048))
+          cons.every(
+            (c) =>
+              isPinnedB(c, outName) &&
+              c.inputs[0] !== outName &&
+              (c.op !== 'Gemm' || c.inputs[2] !== outName),
+          )
         ) {
           // 插入零字节维度占位，跳过推理期 JS 转置
           graph.initializers.set(outName, { data: EMPTY_F32, dims: [srcT.dims[1], srcT.dims[0]], dtype: 1 });
@@ -995,17 +933,37 @@ function compileGraph(graph: OnnxGraph, plan: PinnedWasmPlan | null): CompiledGr
       }
       let allPinned = true;
       for (const c of cons) {
-        if (c.op === 'MatMul' && c.inputs[1] === name && tensor.dims.length === 2 && plan.trans2D.has(name)) {
+        if (
+          c.op === 'MatMul' &&
+          c.inputs[1] === name &&
+          c.inputs[0] !== name &&
+          tensor.dims.length === 2 &&
+          plan.trans2D.has(name) &&
+          tensor.dims[0] * tensor.dims[1] >= 2048
+        ) {
           continue;
         }
-        if (c.op === 'Gemm' && c.inputs[1] === name && tensor.dims.length === 2) {
+        if (
+          c.op === 'Gemm' &&
+          c.inputs[1] === name &&
+          c.inputs[0] !== name &&
+          c.inputs[2] !== name &&
+          tensor.dims.length === 2
+        ) {
           const transA = (c.attrs.transA?.i ?? 0) !== 0;
           const transB = (c.attrs.transB?.i ?? 0) !== 0;
           const alpha = c.attrs.alpha?.f ?? 1;
           const hasPtr = transB ? plan.raw.has(name) : plan.trans2D.has(name);
           if (!transA && alpha === 1 && hasPtr && tensor.dims[0] * tensor.dims[1] >= 2048) continue;
         }
-        if (c.op === 'Conv' && c.inputs[1] === name && tensor.dims.length === 3 && plan.raw.has(name)) {
+        if (
+          c.op === 'Conv' &&
+          c.inputs[1] === name &&
+          c.inputs[0] !== name &&
+          c.inputs[2] !== name &&
+          tensor.dims.length === 3 &&
+          plan.raw.has(name)
+        ) {
           const K = tensor.dims[2];
           const stride = c.attrs.strides?.ints?.[0] ?? 1;
           const dilation = c.attrs.dilations?.ints?.[0] ?? 1;
@@ -1038,11 +996,23 @@ function compileGraph(graph: OnnxGraph, plan: PinnedWasmPlan | null): CompiledGr
     freeAfterNode[idx].push(name);
   }
 
+  // 记录全部常驻权重/Constant 底层数组引用，杜绝输出别名经 Worker transfer 拆空常驻权重
+  const constBuffers = new Set<Float32Array>();
+  for (const t of graph.initializers.values()) {
+    if (t.data.length > 0) constBuffers.add(t.data);
+  }
+  for (const node of nodeList) {
+    if (node.op === 'Constant' && node.attrs.value?.t?.data.length) {
+      constBuffers.add(node.attrs.value.t.data);
+    }
+  }
+
   return {
     initializers: graph.initializers,
     nodes: nodeList,
     outputs: graph.outputs,
     freeAfterNode,
+    constBuffers,
   };
 }
 
@@ -1069,7 +1039,7 @@ function conv1dOp(
   const wPtr = plan && wName ? (plan.raw.get(wName) ?? -1) : -1;
   const bPtr = plan && bName ? (plan.raw.get(bName) ?? -1) : -1;
   const wd = w.data.length > 0 ? w.data : (plan && wPtr >= 0 ? plan.arena.readPinned(wPtr, Cout * wCin * K) : w.data);
-  const bd = b ? (b.data.length > 0 ? b.data : (plan && bPtr >= 0 ? plan.arena.readPinned(bPtr, Cout) : b.data)) : null;
+  const bd = b ? b.data : null;
 
   if (K === 1 && stride === 1 && padL === 0 && Lin === 9) {
     for (let n = 0; n < N; n++) {
@@ -1715,10 +1685,10 @@ function executeGraph(
   plan: PinnedWasmPlan | null = null,
 ): Record<string, PureOnnxTensor> {
   const values = new Map<string, InternalTensor>();
-  const feedNames = new Set<string>();
+  const feedBuffers = new Set<Float32Array>();
   for (const [name, tensor] of Object.entries(feeds)) {
     values.set(name, { data: tensor.data, dims: tensor.dims.slice(), dtype: 1 });
-    feedNames.add(name);
+    feedBuffers.add(tensor.data);
   }
   const initializers = graph.initializers;
   const get = (name: string): InternalTensor => {
@@ -2074,7 +2044,7 @@ function executeGraph(
   const usedData = new Set<Float32Array>();
   for (const name of graph.outputs) {
     const t = get(name);
-    const mustCopy = feedNames.has(name) || initializers.has(name) || usedData.has(t.data);
+    const mustCopy = feedBuffers.has(t.data) || graph.constBuffers.has(t.data) || usedData.has(t.data);
     const data = mustCopy ? new Float32Array(t.data) : t.data;
     usedData.add(data);
     out[name] = new PureOnnxTensor('float32', data, t.dims);
@@ -2097,6 +2067,7 @@ export function createPureOnnxRuntime(): Runtime<PureOnnxTensor> {
           },
           async release() {
             compiled.initializers.clear();
+            compiled.constBuffers.clear();
             if (plan) {
               plan.raw.clear();
               plan.trans2D.clear();
