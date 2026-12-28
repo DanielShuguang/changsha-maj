@@ -68,6 +68,7 @@ import {
   Minimize2,
   Pause,
   RefreshCw,
+  Settings,
   Sliders,
   Lightbulb,
   Hand,
@@ -299,7 +300,7 @@ const SeatCountdownRing: React.FC<{
   return (
     <svg
       viewBox="0 0 36 36"
-      className="pointer-events-none absolute -inset-[2px] h-[34px] w-[34px] -rotate-90"
+      className="pointer-events-none absolute -inset-[2px] h-[calc(100%+4px)] w-[calc(100%+4px)] -rotate-90"
       aria-hidden="true"
     >
       <circle cx="18" cy="18" r={ringR + 2} fill="none" stroke="rgba(255,255,255,0.12)" strokeWidth="2.2" />
@@ -546,6 +547,7 @@ const SeatNameplate: React.FC<{
   turnDurationSec: number;
   clockOffsetMs: number;
   compact?: boolean;
+  inline?: boolean;
   onFight?: () => void;
   onWatchSeat?: () => void;
 }> = ({
@@ -559,12 +561,17 @@ const SeatNameplate: React.FC<{
   turnDurationSec,
   clockOffsetMs,
   compact = false,
+  inline = false,
   onFight,
   onWatchSeat,
 }) => {
   return (
     <div
-      className={`pointer-events-auto flex items-center gap-1.5 rounded-lg border px-2 py-1 transition-colors duration-200 max-sm:gap-1 max-sm:px-1.5 max-sm:py-0.5 [@media(max-height:760px)]:px-1.5 [@media(max-height:760px)]:py-0.5 [@media(max-height:520px)]:gap-1 [@media(max-height:520px)]:px-1.5 [@media(max-height:520px)]:py-0.5 ${
+      className={`pointer-events-auto flex items-center rounded-lg border transition-colors duration-200 ${
+        inline
+          ? 'gap-1.5 px-2 py-0.5 [@media(max-height:520px)]:gap-1 [@media(max-height:520px)]:px-1.5'
+          : 'gap-1.5 px-2 py-1 max-sm:gap-1 max-sm:px-1.5 max-sm:py-0.5 [@media(max-height:760px)]:px-1.5 [@media(max-height:760px)]:py-0.5 [@media(max-height:520px)]:gap-1 [@media(max-height:520px)]:px-1.5 [@media(max-height:520px)]:py-0.5'
+      } ${
         isActiveTurn
           ? 'border-[#e6c46d] bg-[#2c1910]/94 shadow-[0_0_0_1px_rgba(230,196,109,0.28),0_5px_16px_rgba(0,0,0,0.52)]'
           : isWatchedSeat
@@ -572,8 +579,13 @@ const SeatNameplate: React.FC<{
             : 'border-[#c9a45c]/30 bg-[#180f0a]/86 shadow-md'
       }`}
     >
-      <div className="relative shrink-0 max-sm:scale-90 [@media(max-height:520px)]:scale-90">
-        <CatAvatar cat={player.catConfig} paperStripCount={player.paperStripCount} size={compact ? 26 : 30} highlight={isActiveTurn} />
+      <div className={`relative shrink-0 ${inline ? '' : 'max-sm:scale-90 [@media(max-height:520px)]:scale-90'}`}>
+        <CatAvatar
+          cat={player.catConfig}
+          paperStripCount={player.paperStripCount}
+          size={inline ? 20 : compact ? 24 : 30}
+          highlight={isActiveTurn}
+        />
         {isActiveTurn && (
           <SeatCountdownRing
             deadline={turnDeadline}
@@ -583,8 +595,8 @@ const SeatNameplate: React.FC<{
         )}
       </div>
 
-      <div className="min-w-0 leading-tight">
-        <div className="flex items-center gap-1">
+      {inline ? (
+        <div className="flex min-w-0 items-center gap-1 leading-none">
           <span
             className={`inline-flex h-4 min-w-[16px] items-center justify-center rounded px-1 font-display text-[10px] font-bold ${
               isDealer ? 'bg-[#a62a22] text-[#fff2d2]' : 'bg-[#2f1e14] text-[#d6b36a]'
@@ -592,9 +604,19 @@ const SeatNameplate: React.FC<{
           >
             {isDealer ? '庄' : WIND_NAMES[player.seatIndex]}
           </span>
-          <span className="max-w-[78px] truncate text-xs font-bold text-[#f8eedb] max-sm:max-w-[46px] max-sm:text-[10px] [@media(max-height:520px)]:max-w-[56px] [@media(max-height:520px)]:text-[10px]">
+          <span className="max-w-[68px] truncate text-[11px] font-bold text-[#f8eedb] max-sm:max-w-[48px] max-sm:text-[10px]">
             {player.catConfig.name}
           </span>
+          <span className="font-num text-[10px] font-semibold text-[#d9c198] whitespace-nowrap">
+            {player.score}分
+          </span>
+          {isActiveTurn && (
+            <SeatCountdownBadge
+              deadline={turnDeadline}
+              durationSec={turnDurationSec}
+              clockOffsetMs={clockOffsetMs}
+            />
+          )}
           {player.qishouRevealTiles && player.qishouRevealTiles.length > 0 && (
             <span className="rounded bg-[#5c3910] px-1 py-[0.5px] text-[9px] font-bold text-[#ffe394]">
               亮牌
@@ -616,23 +638,58 @@ const SeatNameplate: React.FC<{
             </span>
           )}
         </div>
-        <div className="mt-0.5 flex items-center gap-1.5 text-[11px] max-sm:text-[10px] [@media(max-height:520px)]:text-[10px]">
-          <span className="font-num font-semibold text-[#d9c198]">{player.score}分</span>
-          {isActiveTurn && (
-            <SeatCountdownBadge
-              deadline={turnDeadline}
-              durationSec={turnDurationSec}
-              clockOffsetMs={clockOffsetMs}
-            />
-          )}
+      ) : (
+        <div className="min-w-0 leading-tight">
+          <div className="flex items-center gap-1">
+            <span
+              className={`inline-flex h-4 min-w-[16px] items-center justify-center rounded px-1 font-display text-[10px] font-bold ${
+                isDealer ? 'bg-[#a62a22] text-[#fff2d2]' : 'bg-[#2f1e14] text-[#d6b36a]'
+              }`}
+            >
+              {isDealer ? '庄' : WIND_NAMES[player.seatIndex]}
+            </span>
+            <span className="max-w-[78px] truncate text-xs font-bold text-[#f8eedb] max-sm:max-w-[46px] max-sm:text-[10px] [@media(max-height:520px)]:max-w-[54px] [@media(max-height:520px)]:text-[10px]">
+              {player.catConfig.name}
+            </span>
+            {player.qishouRevealTiles && player.qishouRevealTiles.length > 0 && (
+              <span className="rounded bg-[#5c3910] px-1 py-[0.5px] text-[9px] font-bold text-[#ffe394]">
+                亮牌
+              </span>
+            )}
+            {player.isKaiShaiLocked && (
+              <span className="rounded bg-[#4a2e12] px-1 py-[0.5px] text-[9px] font-bold text-[#f6cf76]">
+                锁听
+              </span>
+            )}
+            {!player.isAI && player.isManaged && (
+              <span className="rounded bg-[#3c2419] px-1 py-[0.5px] text-[9px] font-semibold text-[#e6b385]">
+                托管
+              </span>
+            )}
+            {!player.isAI && !player.isConnected && (
+              <span className="rounded bg-[#3a1d1b] px-1 py-[0.5px] text-[9px] font-semibold text-[#eda09a]">
+                离线
+              </span>
+            )}
+          </div>
+          <div className="mt-0.5 flex items-center gap-1.5 text-[11px] max-sm:text-[10px] [@media(max-height:520px)]:text-[10px]">
+            <span className="font-num font-semibold text-[#d9c198]">{player.score}分</span>
+            {isActiveTurn && (
+              <SeatCountdownBadge
+                deadline={turnDeadline}
+                durationSec={turnDurationSec}
+                clockOffsetMs={clockOffsetMs}
+              />
+            )}
+          </div>
         </div>
-      </div>
+      )}
 
       {isSpectatorViewer && onWatchSeat && (
         <button
           type="button"
           onClick={onWatchSeat}
-          className={`ml-0.5 rounded px-1.5 py-1 text-[10px] font-bold whitespace-nowrap transition-colors ${
+          className={`ml-0.5 rounded px-1.5 py-0.5 text-[10px] font-bold whitespace-nowrap transition-colors ${
             isWatchedSeat
               ? 'bg-[#256b4f] text-[#ecfff6]'
               : 'bg-[#24362d] text-[#a9dcc6] hover:bg-[#314c3e]'
@@ -647,10 +704,12 @@ const SeatNameplate: React.FC<{
           onClick={onFight}
           aria-label={`与 ${player.catConfig.name} 互动`}
           title={`与 ${player.catConfig.name} 互动`}
-          className="ml-0.5 inline-flex items-center gap-0.5 rounded border border-[#a83b32]/65 bg-[#6e1f19] px-1.5 py-1 text-[10px] font-semibold text-[#ffe8c7] transition-colors hover:bg-[#8d2921] whitespace-nowrap max-sm:px-1 [@media(max-height:520px)]:px-1"
+          className={`ml-0.5 inline-flex items-center gap-0.5 rounded border border-[#a83b32]/65 bg-[#6e1f19] text-[10px] font-semibold text-[#ffe8c7] transition-colors hover:bg-[#8d2921] whitespace-nowrap ${
+            inline ? 'p-1' : 'px-1.5 py-1 max-sm:px-1 [@media(max-height:520px)]:px-1'
+          }`}
         >
           <Swords className="h-3 w-3" />
-          <span className="max-sm:hidden [@media(max-height:520px)]:hidden">互动</span>
+          {!inline && <span className="max-sm:hidden [@media(max-height:520px)]:hidden">互动</span>}
         </button>
       )}
     </div>
@@ -795,21 +854,15 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
   }, [aiAssistAllowed, room.roomCode, room.turnId, tileRadar]);
   const [showTauntWheel, setShowTauntWheel] = useState(false);
   const [showTingPopover, setShowTingPopover] = useState(false);
-  const [showHeightPopover, setShowHeightPopover] = useState(false);
+  const [showGearMenu, setShowGearMenu] = useState(false);
   const [copiedRoom, setCopiedRoom] = useState(false);
   const [copyFallbackText, setCopyFallbackText] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (cameraPreset !== 'table25d') {
-      setShowHeightPopover(false);
-    }
-  }, [cameraPreset]);
 
   useEffect(() => {
     if (dismissPopoversSeq <= 0) return;
     setShowTauntWheel(false);
     setShowTingPopover(false);
-    setShowHeightPopover(false);
+    setShowGearMenu(false);
     setTileRadar(null);
     setCopyFallbackText(null);
   }, [dismissPopoversSeq]);
@@ -1133,10 +1186,10 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
         clockOffsetMs={serverClockOffsetMs}
       />
 
-      {/* ==================== 顶部极简悬浮条（按 16:9 视高比例自适配，兼顾 QHD / 21:9 / 手机横竖屏与刘海安全区） ==================== */}
-      <div className="th-safe-top th-safe-x pointer-events-none mx-auto flex w-full max-w-[177.78vh] items-start justify-between gap-2 px-3 pt-2 max-sm:gap-1 max-sm:px-1.5 max-sm:pt-1.5 [@media(max-height:520px)]:px-2 [@media(max-height:520px)]:pt-1 group-data-[virtual-landscape=true]/stage:px-2 group-data-[virtual-landscape=true]/stage:pt-1">
+      {/* ==================== 顶部极简悬浮条（贴近屏幕四角，不挤入对手牌区；全部快捷配置收纳至右侧齿轮菜单） ==================== */}
+      <div className="th-safe-top th-safe-x pointer-events-none relative z-30 flex w-full items-start justify-between gap-2 px-3 pt-1.5 max-sm:gap-1 max-sm:px-1.5 max-sm:pt-1 [@media(max-height:520px)]:px-2 [@media(max-height:520px)]:pt-1 group-data-[virtual-landscape=true]/stage:px-2 group-data-[virtual-landscape=true]/stage:pt-1">
         <div className="pointer-events-auto flex min-w-0 flex-wrap items-center gap-1.5 max-sm:gap-1">
-          <div className="th-pill flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs max-sm:gap-1 max-sm:px-1.5 max-sm:py-0.5 max-sm:text-[10px] [@media(max-height:520px)]:px-2 [@media(max-height:520px)]:py-0.5 [@media(max-height:520px)]:text-[10px]">
+          <div className="th-pill flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs max-sm:gap-1 max-sm:px-1.5 max-sm:py-0.5 max-sm:text-[10px] [@media(max-height:520px)]:px-1.5 [@media(max-height:520px)]:py-0.5 [@media(max-height:520px)]:text-[10px]">
             <span className="font-display font-bold text-[#f4e4c4] whitespace-nowrap">
               {Math.max(1, room.roundNumber)}/{room.settings.totalRounds ?? 4}局
             </span>
@@ -1144,8 +1197,8 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
             <span className="text-[#d6c2a2] whitespace-nowrap">
               余<strong className="font-num mx-0.5 text-[#f2ce72]">{room.wallRemaining}</strong>张
             </span>
-            <span className="hidden text-[#6f5840] sm:inline">·</span>
-            <span className="font-num hidden text-[#cbb697] whitespace-nowrap sm:inline">
+            <span className="hidden text-[#6f5840] sm:inline [@media(max-height:520px)]:hidden group-data-[virtual-landscape=true]/stage:hidden">·</span>
+            <span className="font-num hidden text-[#cbb697] whitespace-nowrap sm:inline [@media(max-height:520px)]:hidden group-data-[virtual-landscape=true]/stage:hidden">
               扎{room.settings.birdCount}鸟
             </span>
             <span className="hidden text-[#6f5840] sm:inline [@media(max-height:520px)]:inline group-data-[virtual-landscape=true]/stage:inline">·</span>
@@ -1174,7 +1227,7 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
               type="button"
               onClick={() => void handleCopyInvite()}
               title={`房间号 ${room.roomCode}（点击复制邀请链接）`}
-              className="th-pill inline-flex items-center gap-1 rounded-lg px-2 py-1 font-num text-xs text-[#f0d48f] hover:border-[#dfc070] whitespace-nowrap max-sm:min-h-[30px] max-sm:px-1.5 max-sm:py-0.5 max-sm:text-[10px] [@media(max-height:520px)]:hidden group-data-[virtual-landscape=true]/stage:hidden"
+              className="th-pill inline-flex items-center gap-1 rounded-lg px-2 py-1 font-num text-xs text-[#f0d48f] hover:border-[#dfc070] whitespace-nowrap max-sm:min-h-[28px] max-sm:px-1.5 max-sm:py-0.5 max-sm:text-[10px] [@media(max-height:520px)]:hidden group-data-[virtual-landscape=true]/stage:hidden"
             >
               <span className="max-sm:hidden">房</span> {room.roomCode}
               {copiedRoom ? (
@@ -1186,183 +1239,204 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
           )}
         </div>
 
-        <div className="pointer-events-auto relative flex shrink-0 items-center gap-1 max-sm:gap-0.5">
-          <button
-            type="button"
-            onClick={() => onSetCameraPreset(nextCameraPreset)}
-            title={`切换为 ${nextCameraLabel}`}
-            aria-label={`切换视角（当前：${activeCameraLabel}）`}
-            className="th-pill inline-flex items-center justify-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium text-[#efe0c4] hover:border-[#dfc070] whitespace-nowrap max-sm:min-h-[30px] max-sm:min-w-[30px] max-sm:px-1.5 [@media(max-height:520px)]:px-2 [@media(max-height:520px)]:py-1 [@media(max-height:520px)]:text-[10px]"
-          >
-            <Camera className="h-3.5 w-3.5 text-[#dfc070]" />
-            <span className="max-sm:hidden [@media(max-height:520px)]:hidden group-data-[virtual-landscape=true]/stage:hidden">{activeCameraLabel}</span>
-          </button>
-
-          {cameraPreset === 'table25d' && onSetCamera25dHeight && (
-            <button
-              type="button"
-              onClick={() => setShowHeightPopover((v) => !v)}
-              aria-label="调节 2.5D 镜头高度"
-              aria-expanded={showHeightPopover}
-              title={`2.5D 镜头高度：${formatCamera25dHeightLabel(camera25dHeight)}（${Math.round(camera25dHeight * 100)}%）`}
-              className={`th-pill inline-flex items-center justify-center gap-1 rounded-lg px-2 py-1 text-xs font-medium transition-colors whitespace-nowrap max-sm:min-h-[30px] max-sm:min-w-[30px] max-sm:px-1 [@media(max-height:520px)]:px-1.5 [@media(max-height:520px)]:py-1 [@media(max-height:520px)]:text-[10px] ${
-                showHeightPopover
-                  ? 'border-[#e6c46d]/85 bg-[#332110]/95 text-[#ffe8ab]'
-                  : 'text-[#efe0c4] hover:border-[#dfc070]'
-              }`}
-            >
-              <ArrowUpDown className="h-3.5 w-3.5 text-[#dfc070]" />
-              <span className="max-sm:hidden [@media(max-height:520px)]:hidden group-data-[virtual-landscape=true]/stage:hidden">高度</span>
-            </button>
-          )}
-
-          {room.viewerRole === 'player' && aiAssistAllowed && (
-            <button
-              type="button"
-              onClick={onToggleTrainingMode}
-              title="AI 训练模式：轮到行动时自动显示神经网络 AI 一选"
-              aria-label={trainingMode ? '关闭 AI 训练模式' : '开启 AI 训练模式'}
-              className={`th-pill inline-flex items-center justify-center gap-1 rounded-lg px-2 py-1 text-xs font-bold transition-colors whitespace-nowrap max-sm:min-h-[30px] max-sm:min-w-[30px] max-sm:px-1.5 [@media(max-height:520px)]:px-1.5 [@media(max-height:520px)]:py-1 [@media(max-height:520px)]:text-[10px] ${
-                trainingMode
-                  ? 'border-[#6ad0a4]/75 bg-[#163f2e]/95 text-[#bff8de] shadow-[0_0_10px_rgba(92,208,158,0.28)]'
-                  : 'text-[#dfd0b8] hover:border-[#dfc070]'
-              }`}
-            >
-              <Lightbulb className="h-3.5 w-3.5" />
-              <span className="max-sm:hidden [@media(max-height:520px)]:inline group-data-[virtual-landscape=true]/stage:inline">训练</span>
-            </button>
-          )}
-
-          {onToggleFullscreen && (
-            <button
-              type="button"
-              onClick={onToggleFullscreen}
-              title={isFullscreen ? '退出全屏' : '全屏隐藏地址栏'}
-              aria-label={isFullscreen ? '退出全屏' : '全屏隐藏地址栏'}
-              className={`th-pill inline-flex items-center justify-center rounded-lg p-1.5 transition-colors max-sm:min-h-[30px] max-sm:min-w-[30px] max-sm:p-1 [@media(max-height:520px)]:p-1.5 ${
-                isFullscreen
-                  ? 'border-[#e6c46d]/75 bg-[#332110]/92 text-[#ffe59e]'
-                  : 'text-[#dfd0b8] hover:border-[#dfc070]'
-              }`}
-            >
-              {isFullscreen ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
-            </button>
-          )}
-
-          <button
-            type="button"
-            onClick={onToggleFocusMode}
-            title="专注模式：屏蔽打架格挡弹窗"
-            aria-label={focusMode ? '关闭专注模式' : '开启专注模式'}
-            className={`th-pill inline-flex items-center justify-center rounded-lg p-1.5 transition-colors max-sm:min-h-[30px] max-sm:min-w-[30px] max-sm:p-1 [@media(max-height:520px)]:p-1.5 ${
-              focusMode
-                ? 'border-[#7ec4a8]/65 bg-[#1b3a2d]/90 text-[#b7f3da]'
-                : 'text-[#dfd0b8] hover:border-[#dfc070]'
-            }`}
-          >
-            {focusMode ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-          </button>
-
-          <button
-            type="button"
-            onClick={onToggleMute}
-            aria-label={muted ? '开启声音' : '静音'}
-            title={muted ? '开启声音' : '静音'}
-            className="th-pill inline-flex items-center justify-center rounded-lg p-1.5 text-[#dfd0b8] hover:border-[#dfc070] max-sm:min-h-[30px] max-sm:min-w-[30px] max-sm:p-1 [@media(max-height:520px)]:p-1.5"
-          >
-            {muted ? <VolumeX className="h-3.5 w-3.5 text-[#eb786e]" /> : <Volume2 className="h-3.5 w-3.5" />}
-          </button>
-
-          <button
-            type="button"
-            onClick={onOpenSettings}
-            aria-label="游戏设置"
-            title="游戏设置"
-            className="th-pill inline-flex items-center justify-center rounded-lg p-1.5 text-[#dfd0b8] hover:border-[#dfc070] max-sm:min-h-[30px] max-sm:min-w-[30px] max-sm:p-1 [@media(max-height:520px)]:p-1.5"
-          >
-            <Sliders className="h-3.5 w-3.5" />
-          </button>
-
-          <button
-            type="button"
-            onClick={onOpenPause}
-            aria-label="茶馆菜单"
-            title="茶馆菜单与规则"
-            className="th-pill inline-flex items-center justify-center rounded-lg p-1.5 text-[#f2dfb9] hover:border-[#dfc070] max-sm:min-h-[30px] max-sm:min-w-[30px] max-sm:p-1 [@media(max-height:520px)]:p-1.5"
-          >
-            <Pause className="h-3.5 w-3.5" />
-          </button>
-
+        <div className="pointer-events-auto relative flex shrink-0 items-center gap-1.5">
           {room.viewerRole === 'spectator' && (
             <button
               type="button"
               onClick={onLeaveRoom}
               aria-label="退出围观"
               title="退出围观，返回大厅"
-              className="th-btn-primary inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-bold whitespace-nowrap max-sm:px-2 max-sm:py-1 max-sm:text-xs [@media(max-height:520px)]:px-2 [@media(max-height:520px)]:py-1 [@media(max-height:520px)]:text-xs"
+              className="th-btn-primary inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-bold whitespace-nowrap max-sm:px-2 max-sm:py-0.5 max-sm:text-[11px]"
             >
-              <LogOut className="h-4 w-4 max-sm:h-3.5 max-sm:w-3.5" />
+              <LogOut className="h-3.5 w-3.5" />
               退出围观
             </button>
           )}
 
-          {showHeightPopover && cameraPreset === 'table25d' && onSetCamera25dHeight && (
+          <button
+            type="button"
+            onClick={() => setShowGearMenu((v) => !v)}
+            aria-label="快捷配置与设置"
+            aria-expanded={showGearMenu}
+            title="快捷配置与设置"
+            className={`th-pill inline-flex h-8 w-8 items-center justify-center rounded-lg transition-colors max-sm:h-7 max-sm:w-7 [@media(max-height:520px)]:h-7 [@media(max-height:520px)]:w-7 ${
+              showGearMenu
+                ? 'border-[#e6c46d]/85 bg-[#332110]/95 text-[#ffe8ab]'
+                : 'text-[#efe0c4] hover:border-[#dfc070]'
+            }`}
+          >
+            <Settings className={`h-4 w-4 text-[#dfc070] transition-transform duration-150 ${showGearMenu ? 'rotate-45' : ''}`} />
+          </button>
+
+          {showGearMenu && (
             <div
               role="dialog"
-              aria-label="2.5D 镜头高度调节"
-              className="th-panel absolute right-0 top-full z-40 mt-1.5 w-56 rounded-xl border-[#7c5b34]/90 bg-[#1a110b]/96 p-3 shadow-2xl"
+              aria-label="牌局快捷配置"
+              className="th-panel th-animate-callout teahouse-scroll absolute right-0 top-full z-40 mt-1.5 max-h-[calc(100vh-52px)] w-64 overflow-y-auto rounded-xl border-[#7c5b34]/90 bg-[#1a110b]/96 p-3 shadow-2xl"
             >
-              <div className="mb-2 flex items-center justify-between">
-                <span className="inline-flex items-center gap-1 text-xs font-bold text-[#f3dfb6]">
-                  <ArrowUpDown className="h-3.5 w-3.5 text-[#dfc070]" />
-                  2.5D 高度
+              <div className="mb-2.5 flex items-center justify-between border-b border-[#3d291a] pb-2">
+                <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#f3dfb6]">
+                  <Settings className="h-3.5 w-3.5 text-[#dfc070]" />
+                  牌局配置
                 </span>
-                <div className="flex items-center gap-1.5">
-                  <span className="font-num text-[11px] font-semibold text-[#e6c982]">
-                    {Math.round(camera25dHeight * 100)}%
+                <button
+                  type="button"
+                  onClick={() => setShowGearMenu(false)}
+                  aria-label="关闭配置菜单"
+                  className="rounded p-0.5 text-[#bfa88a] hover:bg-[#322014] hover:text-white"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+
+              <div className="space-y-2.5">
+                {/* 视角切换 */}
+                <button
+                  type="button"
+                  onClick={() => onSetCameraPreset(nextCameraPreset)}
+                  className="flex w-full items-center justify-between rounded-lg border border-[#4a3220] bg-[#24160e] px-2.5 py-1.5 text-xs text-[#efe0c4] transition-colors hover:border-[#d6b262]/70 hover:bg-[#301e13]"
+                >
+                  <span className="inline-flex items-center gap-1.5 font-semibold">
+                    <Camera className="h-3.5 w-3.5 text-[#dfc070]" />
+                    视角：{activeCameraLabel}
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => setShowHeightPopover(false)}
-                    aria-label="关闭高度调节"
-                    className="rounded p-0.5 text-[#bfa88a] hover:bg-[#322014] hover:text-white"
-                  >
-                    <X className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-              </div>
-              <div className="flex items-center gap-2">
-                <span className="text-[10px] text-[#a79075]">低</span>
-                <input
-                  type="range"
-                  aria-label="2.5D 实时高度滑条"
-                  min={0}
-                  max={1}
-                  step={0.02}
-                  value={camera25dHeight}
-                  onChange={(e) => onSetCamera25dHeight(clampCamera25dHeight(Number(e.target.value)))}
-                  className="flex-1 accent-[#d6ad58]"
-                />
-                <span className="text-[10px] text-[#a79075]">高</span>
-              </div>
-              <div className="mt-2 grid grid-cols-3 gap-1">
-                {CAMERA_25D_PRESET_STOPS.map((stop) => {
-                  const active = Math.abs(camera25dHeight - stop.height) <= 0.08;
-                  return (
+                  <span className="rounded bg-[#3a2517] px-1.5 py-0.5 text-[10px] font-bold text-[#e6c474]">
+                    切 {nextCameraLabel}
+                  </span>
+                </button>
+
+                {/* 2.5D 镜头高度 */}
+                {cameraPreset === 'table25d' && onSetCamera25dHeight && (
+                  <div className="rounded-lg border border-[#3d2819] bg-[#140c08]/90 p-2">
+                    <div className="mb-1.5 flex items-center justify-between text-[11px]">
+                      <span className="inline-flex items-center gap-1 font-semibold text-[#e6cfa3]">
+                        <ArrowUpDown className="h-3 w-3 text-[#dfc070]" />
+                        2.5D 镜头高度
+                      </span>
+                      <span className="font-num font-semibold text-[#e6c982]">
+                        {formatCamera25dHeightLabel(camera25dHeight)} · {Math.round(camera25dHeight * 100)}%
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span className="text-[10px] text-[#a79075]">低</span>
+                      <input
+                        type="range"
+                        aria-label="2.5D 实时高度滑条"
+                        min={0}
+                        max={1}
+                        step={0.02}
+                        value={camera25dHeight}
+                        onChange={(e) => onSetCamera25dHeight(clampCamera25dHeight(Number(e.target.value)))}
+                        className="flex-1 accent-[#d6ad58]"
+                      />
+                      <span className="text-[10px] text-[#a79075]">高</span>
+                    </div>
+                    <div className="mt-1.5 grid grid-cols-3 gap-1">
+                      {CAMERA_25D_PRESET_STOPS.map((stop) => {
+                        const active = Math.abs(camera25dHeight - stop.height) <= 0.08;
+                        return (
+                          <button
+                            key={stop.id}
+                            type="button"
+                            onClick={() => onSetCamera25dHeight(stop.height)}
+                            className={`rounded-md py-1 text-[10px] font-semibold transition-colors ${
+                              active
+                                ? 'bg-[#c99b44] text-[#1a1008]'
+                                : 'bg-[#26180f] text-[#bca587] hover:bg-[#382316]'
+                            }`}
+                          >
+                            {stop.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {/* 常用快捷开关 */}
+                <div className="grid grid-cols-2 gap-1.5">
+                  {room.viewerRole === 'player' && aiAssistAllowed && (
                     <button
-                      key={stop.id}
                       type="button"
-                      onClick={() => onSetCamera25dHeight(stop.height)}
-                      className={`rounded-md py-1 text-[11px] font-semibold transition-colors ${
-                        active
-                          ? 'bg-[#c99b44] text-[#1a1008]'
-                          : 'bg-[#26180f] text-[#bca587] hover:bg-[#382316]'
+                      onClick={onToggleTrainingMode}
+                      className={`inline-flex items-center justify-center gap-1.5 rounded-lg border px-2 py-1.5 text-xs font-bold transition-colors ${
+                        trainingMode
+                          ? 'border-[#6ad0a4]/75 bg-[#163f2e]/95 text-[#bff8de]'
+                          : 'border-[#4a3220] bg-[#24160e] text-[#dfd0b8] hover:border-[#dfc070]/60'
                       }`}
                     >
-                      {stop.label}
+                      <Lightbulb className="h-3.5 w-3.5" />
+                      <span>AI 训练</span>
                     </button>
-                  );
-                })}
+                  )}
+
+                  {onToggleFullscreen && (
+                    <button
+                      type="button"
+                      onClick={onToggleFullscreen}
+                      className={`inline-flex items-center justify-center gap-1.5 rounded-lg border px-2 py-1.5 text-xs font-semibold transition-colors ${
+                        isFullscreen
+                          ? 'border-[#e6c46d]/75 bg-[#332110]/92 text-[#ffe59e]'
+                          : 'border-[#4a3220] bg-[#24160e] text-[#dfd0b8] hover:border-[#dfc070]/60'
+                      }`}
+                    >
+                      {isFullscreen ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
+                      <span>{isFullscreen ? '退出全屏' : '全屏'}</span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={onToggleFocusMode}
+                    className={`inline-flex items-center justify-center gap-1.5 rounded-lg border px-2 py-1.5 text-xs font-semibold transition-colors ${
+                      focusMode
+                        ? 'border-[#7ec4a8]/65 bg-[#1b3a2d]/90 text-[#b7f3da]'
+                        : 'border-[#4a3220] bg-[#24160e] text-[#dfd0b8] hover:border-[#dfc070]/60'
+                    }`}
+                  >
+                    {focusMode ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                    <span>专注模式</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={onToggleMute}
+                    className={`inline-flex items-center justify-center gap-1.5 rounded-lg border px-2 py-1.5 text-xs font-semibold transition-colors ${
+                      muted
+                        ? 'border-[#b84c42]/70 bg-[#3a1714]/90 text-[#ffb8b0]'
+                        : 'border-[#4a3220] bg-[#24160e] text-[#dfd0b8] hover:border-[#dfc070]/60'
+                    }`}
+                  >
+                    {muted ? <VolumeX className="h-3.5 w-3.5 text-[#eb786e]" /> : <Volume2 className="h-3.5 w-3.5 text-[#dfc070]" />}
+                    <span>{muted ? '已静音' : '声音开启'}</span>
+                  </button>
+                </div>
+
+                {/* 详细设置与茶馆菜单 */}
+                <div className="grid grid-cols-2 gap-1.5 border-t border-[#3d291a] pt-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowGearMenu(false);
+                      onOpenSettings();
+                    }}
+                    className="th-btn-secondary inline-flex items-center justify-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-semibold"
+                  >
+                    <Sliders className="h-3.5 w-3.5 text-[#dfc070]" />
+                    <span>详细设置</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowGearMenu(false);
+                      onOpenPause();
+                    }}
+                    className="th-btn-secondary inline-flex items-center justify-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-semibold"
+                  >
+                    <Pause className="h-3.5 w-3.5 text-[#dfc070]" />
+                    <span>茶馆菜单</span>
+                  </button>
+                </div>
               </div>
             </div>
           )}
@@ -1425,11 +1499,12 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
         </div>
       )}
 
-      {/* ==================== 四方位稳健名牌（按 177.78vh 比例锁幅；手机竖屏上下错开绝不重叠） ==================== */}
+      {/* ==================== 四方位稳健名牌（贴合屏幕外缘安全区；对家单行置顶、上家/下家下移至凳下空隙，绝不挡住任何对手猫咪或手牌） ==================== */}
       {room.phase === 'playing' && (
-        <div className="pointer-events-none fixed inset-y-0 left-1/2 z-20 w-full max-w-[177.78vh] -translate-x-1/2">
-          {/* 对家名牌（手机竖屏退至 top-[42px] 让出顶部信息栏与菜单；虚拟横屏保持 top-1） */}
-          <div className="pointer-events-none absolute left-1/2 top-2 -translate-x-1/2 max-sm:top-[40px] [@media(max-height:520px)]:top-1 group-data-[virtual-landscape=true]/stage:top-1">
+        <div className="th-safe-x pointer-events-none fixed inset-0 z-20">
+          <div className="relative h-full w-full">
+          {/* 对家名牌：超薄单行胶囊置顶，高度仅 ~24px，不遮挡对家手牌与副露 */}
+          <div className="pointer-events-none absolute left-1/2 top-1.5 -translate-x-1/2 portrait:top-[38px] [@media(max-height:520px)]:top-1 group-data-[virtual-landscape=true]/stage:top-1">
             <SeatNameplate
               player={topSeatPlayer}
               isDealer={room.dealerSeat === topSeatPlayer.seatIndex}
@@ -1440,7 +1515,7 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
               turnDeadline={room.turnDeadline}
               turnDurationSec={room.turnDurationSec}
               clockOffsetMs={serverClockOffsetMs}
-              compact
+              inline
               onFight={() =>
                 onOpenFightTarget({
                   type: 'seat',
@@ -1452,8 +1527,8 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
             />
           </div>
 
-          {/* 上家名牌（手机竖屏上提至 19% 紧凑徽章；横屏与虚拟横屏居左侧 44%） */}
-          <div className="pointer-events-none absolute left-3 top-[38%] -translate-y-1/2 max-sm:left-1.5 max-sm:top-[19%] [@media(max-height:520px)]:left-1.5 [@media(max-height:520px)]:top-[44%] group-data-[virtual-landscape=true]/stage:left-1.5 group-data-[virtual-landscape=true]/stage:top-[44%]">
+          {/* 上家名牌：横屏下移至左侧红凳下方空地并紧贴左缘，完全避开上家猫咪、桌边与手牌 */}
+          <div className="pointer-events-none absolute left-2 top-[70%] -translate-y-1/2 portrait:left-1.5 portrait:top-[19%] [@media(max-height:520px)]:left-1.5 [@media(max-height:520px)]:top-[70%] group-data-[virtual-landscape=true]/stage:left-1.5 group-data-[virtual-landscape=true]/stage:top-[70%]">
             <SeatNameplate
               player={leftSeatPlayer}
               isDealer={room.dealerSeat === leftSeatPlayer.seatIndex}
@@ -1464,6 +1539,7 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
               turnDeadline={room.turnDeadline}
               turnDurationSec={room.turnDurationSec}
               clockOffsetMs={serverClockOffsetMs}
+              compact
               onFight={() =>
                 onOpenFightTarget({
                   type: 'seat',
@@ -1475,8 +1551,8 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
             />
           </div>
 
-          {/* 下家名牌 */}
-          <div className="pointer-events-none absolute right-3 top-[38%] -translate-y-1/2 max-sm:right-1.5 max-sm:top-[19%] [@media(max-height:520px)]:right-1.5 [@media(max-height:520px)]:top-[44%] group-data-[virtual-landscape=true]/stage:right-1.5 group-data-[virtual-landscape=true]/stage:top-[44%]">
+          {/* 下家名牌：横屏对称下移至右侧红凳下方空地并紧贴右缘，避开下家猫咪与手牌 */}
+          <div className="pointer-events-none absolute right-2 top-[70%] -translate-y-1/2 portrait:right-1.5 portrait:top-[19%] [@media(max-height:520px)]:right-1.5 [@media(max-height:520px)]:top-[70%] group-data-[virtual-landscape=true]/stage:right-1.5 group-data-[virtual-landscape=true]/stage:top-[70%]">
             <SeatNameplate
               player={rightSeatPlayer}
               isDealer={room.dealerSeat === rightSeatPlayer.seatIndex}
@@ -1487,6 +1563,7 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
               turnDeadline={room.turnDeadline}
               turnDurationSec={room.turnDurationSec}
               clockOffsetMs={serverClockOffsetMs}
+              compact
               onFight={() =>
                 onOpenFightTarget({
                   type: 'seat',
@@ -1496,6 +1573,7 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
               }
               onWatchSeat={() => onSelectSpectatorSeat(rightSeatPlayer.seatIndex)}
             />
+          </div>
           </div>
         </div>
       )}
@@ -2502,7 +2580,7 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
       )}
 
       {/* ==================== 底部左右极简角标 / 观战控台 ==================== */}
-      <div className="th-safe-bottom th-safe-x pointer-events-none mx-auto flex w-full max-w-[177.78vh] items-end justify-between gap-2 px-3 pb-2 [@media(max-height:520px)]:px-1.5 [@media(max-height:520px)]:pb-1 group-data-[virtual-landscape=true]/stage:px-1.5 group-data-[virtual-landscape=true]/stage:pb-1">
+      <div className="th-safe-bottom th-safe-x pointer-events-none flex w-full items-end justify-between gap-2 px-3 pb-2 [@media(max-height:520px)]:px-1.5 [@media(max-height:520px)]:pb-1 group-data-[virtual-landscape=true]/stage:px-1.5 group-data-[virtual-landscape=true]/stage:pb-1">
         {room.viewerRole === 'player' && myPlayer && room.phase === 'playing' && (
           <>
             <SeatNameplate
