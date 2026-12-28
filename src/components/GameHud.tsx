@@ -73,6 +73,7 @@ import {
   Lightbulb,
   Hand,
   Lock,
+  Users,
   WifiOff,
   X,
   LogOut,
@@ -855,8 +856,11 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
   const [showTauntWheel, setShowTauntWheel] = useState(false);
   const [showTingPopover, setShowTingPopover] = useState(false);
   const [showGearMenu, setShowGearMenu] = useState(false);
+  const [show25dNameplates, setShow25dNameplates] = useState(false);
   const [copiedRoom, setCopiedRoom] = useState(false);
   const [copyFallbackText, setCopyFallbackText] = useState<string | null>(null);
+
+  const showNameplates = cameraPreset !== 'table25d' || show25dNameplates;
 
   useEffect(() => {
     if (dismissPopoversSeq <= 0) return;
@@ -1355,6 +1359,21 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
 
                 {/* 常用快捷开关 */}
                 <div className="grid grid-cols-2 gap-1.5">
+                  {cameraPreset === 'table25d' && (
+                    <button
+                      type="button"
+                      onClick={() => setShow25dNameplates((v) => !v)}
+                      className={`inline-flex items-center justify-center gap-1.5 rounded-lg border px-2 py-1.5 text-xs font-semibold transition-colors ${
+                        show25dNameplates
+                          ? 'border-[#e6c46d]/75 bg-[#332110]/92 text-[#ffe59e]'
+                          : 'border-[#4a3220] bg-[#24160e] text-[#dfd0b8] hover:border-[#dfc070]/60'
+                      }`}
+                    >
+                      <Users className="h-3.5 w-3.5 text-[#dfc070]" />
+                      <span>{show25dNameplates ? '名牌显示' : '名牌隐藏'}</span>
+                    </button>
+                  )}
+
                   {room.viewerRole === 'player' && aiAssistAllowed && (
                     <button
                       type="button"
@@ -1499,8 +1518,8 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
         </div>
       )}
 
-      {/* ==================== 四方位稳健名牌（贴合屏幕外缘安全区；对家单行置顶、上家/下家下移至凳下空隙，绝不挡住任何对手猫咪或手牌） ==================== */}
-      {room.phase === 'playing' && (
+      {/* ==================== 四方位稳健名牌（2.5D 视角下默认隐藏专心打牌，可在齿轮菜单按需开启） ==================== */}
+      {room.phase === 'playing' && showNameplates && (
         <div className="th-safe-x pointer-events-none fixed inset-0 z-20">
           <div className="relative h-full w-full">
           {/* 对家名牌：超薄单行胶囊置顶，高度仅 ~24px，不遮挡对家手牌与副露 */}
@@ -1578,7 +1597,8 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
         </div>
       )}
 
-      {/* ==================== 3D 投影方言吐槽气泡与观众标 ==================== */}
+      {/* ==================== 3D 投影方言吐槽气泡与观众标（2.5D 隐藏名牌时同步收起，减少遮挡） ==================== */}
+      {showNameplates && (
       <div className="pointer-events-none fixed inset-0 overflow-hidden">
         {labels.map(
           (lb) =>
@@ -1604,6 +1624,7 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
             ),
         )}
       </div>
+      )}
 
       {/* ==================== 手牌上方可听打张角标、AI 一选角标与亮牌角标 ==================== */}
       {handTileAnchors.length > 0 &&
@@ -2583,18 +2604,22 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
       <div className="th-safe-bottom th-safe-x pointer-events-none flex w-full items-end justify-between gap-2 px-3 pb-2 [@media(max-height:520px)]:px-1.5 [@media(max-height:520px)]:pb-1 group-data-[virtual-landscape=true]/stage:px-1.5 group-data-[virtual-landscape=true]/stage:pb-1">
         {room.viewerRole === 'player' && myPlayer && room.phase === 'playing' && (
           <>
-            <SeatNameplate
-              player={selfSeatPlayer}
-              isDealer={room.dealerSeat === selfSeatPlayer.seatIndex}
-              isActiveTurn={room.currentTurnSeat === selfSeatPlayer.seatIndex}
-              isSelf
-              isSpectatorViewer={false}
-              isWatchedSeat={false}
-              turnDeadline={room.turnDeadline}
-              turnDurationSec={room.turnDurationSec}
-              clockOffsetMs={serverClockOffsetMs}
-              compact
-            />
+            {showNameplates ? (
+              <SeatNameplate
+                player={selfSeatPlayer}
+                isDealer={room.dealerSeat === selfSeatPlayer.seatIndex}
+                isActiveTurn={room.currentTurnSeat === selfSeatPlayer.seatIndex}
+                isSelf
+                isSpectatorViewer={false}
+                isWatchedSeat={false}
+                turnDeadline={room.turnDeadline}
+                turnDurationSec={room.turnDurationSec}
+                clockOffsetMs={serverClockOffsetMs}
+                compact
+              />
+            ) : (
+              <div className="pointer-events-none" />
+            )}
 
             <div className="pointer-events-auto relative flex items-center gap-1.5 max-sm:gap-1">
               {/* 托管运行状态条：点击任意手牌或取消按钮立即接管 */}
