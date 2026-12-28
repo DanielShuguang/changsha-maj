@@ -935,10 +935,10 @@ export class TileResourcePool {
       map: this.atlasTexture,
       emissive: new THREE.Color(0xffffff),
       emissiveMap: this.atlasTexture,
-      emissiveIntensity: 0.44,
-      roughness: 0.72,
+      emissiveIntensity: 0.58,
+      roughness: 0.78,
       metalness: 0.0,
-      envMapIntensity: 0.06,
+      envMapIntensity: 0.04,
       polygonOffset: true,
       polygonOffsetFactor: -1,
       polygonOffsetUnits: -1,
@@ -949,24 +949,24 @@ export class TileResourcePool {
       map: this.atlasTexture,
       emissive: new THREE.Color(0xcbc4b4),
       emissiveMap: this.atlasTexture,
-      emissiveIntensity: 0.18,
-      roughness: 0.84,
+      emissiveIntensity: 0.22,
+      roughness: 0.86,
       metalness: 0.0,
-      envMapIntensity: 0.04,
+      envMapIntensity: 0.03,
       polygonOffset: true,
       polygonOffsetFactor: -1,
       polygonOffsetUnits: -1,
     });
 
     this.highlightFaceMaterial = new THREE.MeshStandardMaterial({
-      color: 0xfff3cc,
+      color: 0xfff5d4,
       map: this.atlasTexture,
-      emissive: new THREE.Color(0xffda78),
+      emissive: new THREE.Color(0xffdc78),
       emissiveMap: this.atlasTexture,
-      emissiveIntensity: 0.62,
-      roughness: 0.72,
+      emissiveIntensity: 0.76,
+      roughness: 0.76,
       metalness: 0.0,
-      envMapIntensity: 0.06,
+      envMapIntensity: 0.04,
       polygonOffset: true,
       polygonOffsetFactor: -1,
       polygonOffsetUnits: -1,
@@ -1016,16 +1016,16 @@ export class TileResourcePool {
     const texSample = texture(this.atlasTexture, tileUv);
 
     const mat = new THREE.MeshStandardNodeMaterial({
-      roughness: 0.72,
+      roughness: 0.78,
       metalness: 0.0,
-      envMapIntensity: 0.06,
+      envMapIntensity: 0.04,
       polygonOffset: true,
       polygonOffsetFactor: -1,
       polygonOffsetUnits: -1,
     });
 
-    const baseTint = mix(color(0xffffff), color(0xfff3cc), highlight);
-    const emissiveTint = mix(color(0xffffff).mul(0.44), color(0xffda78).mul(0.62), highlight);
+    const baseTint = mix(color(0xffffff), color(0xfff5d4), highlight);
+    const emissiveTint = mix(color(0xffffff).mul(0.58), color(0xffdc78).mul(0.76), highlight);
     mat.colorNode = texSample.rgb.mul(baseTint);
     mat.emissiveNode = texSample.rgb.mul(emissiveTint);
     return mat;

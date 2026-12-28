@@ -1592,6 +1592,51 @@ export class FightChoreographer {
     }
   }
 
+  /** 新一局开始时立即清理上一局遗留的胡牌庆祝、变狗、打架与粒子特效，避免穿帮到新局开牌。 */
+  resetRoundEffects(seatRigs: (CatRig | null)[]): void {
+    this.activeFights.length = 0;
+    this.activeTaunts.clear();
+    this.dizzyTimers.clear();
+    this.wetTimers.clear();
+    this.standoffs.clear();
+    this.cupTipTimers = [0, 0, 0, 0];
+    this.cameraTrauma = 0;
+    this.dustTimer = 0;
+    this.dustCloudGroup.visible = false;
+    this.mouseProp.visible = false;
+    this.questionShown = [0, 0, 0, 0];
+    for (const p of this.splashPool) p.life = 0;
+    this.splashInst.count = 0;
+    this.splashInst.visible = false;
+    for (const b of this.comicBursts) this.scene.remove(b.group);
+    this.comicBursts.length = 0;
+    for (const pb of this.paperBalls) this.scene.remove(pb.mesh);
+    this.paperBalls.length = 0;
+    for (const sp of this.questionSprites) sp.visible = false;
+    for (const sp of this.yowlSprites) sp.visible = false;
+    for (const dog of this.dogs) {
+      if (dog) {
+        dog.root.visible = false;
+        dog.barkText.visible = false;
+      }
+    }
+    for (let i = 0; i < 4; i++) {
+      const rig = seatRigs[i];
+      if (!rig) continue;
+      rig.root.visible = true;
+      rig.root.position.set(...SEAT_POSITIONS[i]);
+      rig.root.rotation.set(0, SEAT_FACING_Y[i], 0);
+      rig.bodyPivot.position.set(0, 0, 0);
+      rig.bodyPivot.rotation.set(0, 0, 0);
+      rig.torsoGroup.rotation.set(0, 0, 0);
+      rig.cheekPawPrint.visible = false;
+      rig.dizzyStars.visible = false;
+      rig.angerMark.visible = false;
+      rig.heartMark.visible = false;
+      setCatRestPose(rig, 1);
+    }
+  }
+
   /** 释放粒子池、爆炸特效、卡通烟尘球与老鼠道具的全部 GPU 资源。 */
   dispose(): void {
     this.disposed = true;

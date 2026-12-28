@@ -1201,11 +1201,9 @@ export function buildTeahouseScene(scene: THREE.Scene, maxAnisotropy: number): T
   const d1 = new THREE.Mesh(diceGeo, dieMat);
   d1.position.set(-0.13, tableTopY + 0.046, -0.125);
   d1.rotation.y = 0.22;
-  d1.castShadow = true;
   const d2 = new THREE.Mesh(diceGeo, dieMat);
   d2.position.set(0.13, tableTopY + 0.046, -0.125);
   d2.rotation.y = -0.18;
-  d2.castShadow = true;
   root.add(d1, d2);
 
   // ==================== 四方红木圆凳与观战小方凳（含接地阴影） ====================
@@ -1390,7 +1388,6 @@ export function buildTeahouseScene(scene: THREE.Scene, maxAnisotropy: number): T
     const pivotOffset = 0.061;
     cupGroup.position.set(cx - pivotOffset, cy + 0.014, cz);
     const cupMesh = new THREE.Mesh(cupGeo, porcelainMat);
-    cupMesh.castShadow = true;
     const tea = new THREE.Mesh(teaGeo, teaLiquidMat);
     cupMesh.position.x = tea.position.x = pivotOffset;
     cupGroup.add(cupMesh, tea);

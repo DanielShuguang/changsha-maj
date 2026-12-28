@@ -23,20 +23,21 @@ export interface GameSettings {
 }
 
 const STORAGE_KEY = 'yuelu_teahouse_settings_v1';
-const SETTINGS_VERSION = 3;
+const SETTINGS_VERSION = 4;
 // 各开关的迁移版本：早于该版本的存档按新默认值打开一次，之后尊重玩家自己的选择
 const TING_HELPER_VERSION = 2;
 const DISCARD_PREVIEW_VERSION = 3;
+const CAMERA_25D_VERSION = 4;
 const IS_DEV_ENV = Boolean((import.meta as { env?: { DEV?: boolean } }).env?.DEV);
 
-/** 根据当前设备性能智能选择首开画质，高性能设备维持高清，老旧设备适当降特效保 60 帧。 */
+/** 根据当前设备性能智能选择首开画质，均衡档兼顾高清手牌与 60 帧流畅度。 */
 export function detectRecommendedQuality(): GraphicsQuality {
-  if (typeof navigator === 'undefined') return 'high';
+  if (typeof navigator === 'undefined') return 'medium';
   const cores = navigator.hardwareConcurrency ?? 8;
   const mem = (navigator as { deviceMemory?: number }).deviceMemory ?? 8;
   if (cores <= 2 || mem <= 2) return 'low';
-  if (cores <= 4 || mem <= 4) return 'medium';
-  return 'high';
+  if (cores >= 12 && mem >= 8) return 'high';
+  return 'medium';
 }
 
 export const DEFAULT_GAME_SETTINGS: GameSettings = {
@@ -50,9 +51,9 @@ export const DEFAULT_GAME_SETTINGS: GameSettings = {
   trainingMode: false,
   sameTileHighlight: true,
   handScale: 'standard',
-  quality: 'high',
+  quality: 'medium',
   animationsEnabled: true,
-  cameraPreset: 'classic',
+  cameraPreset: 'table25d',
   tileBackStyle: 'jade',
   showPerfOverlay: IS_DEV_ENV,
 };
@@ -62,6 +63,7 @@ const VALID_HAND_SCALE = new Set<HandScalePreset>(['compact', 'standard', 'large
 const VALID_DIALECT = new Set<VoiceDialect>(['changsha', 'mandarin']);
 const VALID_BACK = new Set<TileBackStyle>(['jade', 'amber', 'azure']);
 const VALID_CAMERA = new Set<CameraPreset>([
+  'table25d',
   'classic',
   'panoramic',
   'topdown',
@@ -102,6 +104,17 @@ export function loadGameSettings(): GameSettings {
         ? parsed.showDiscardPreview
         : DEFAULT_GAME_SETTINGS.showDiscardPreview
       : true;
+    // 老存档默认使用低角度 classic 视角，升级到 v4 时切至牌河更清晰的 2.5D 雀桌视角一次，之后尊重玩家自选
+    const rawCamera = VALID_CAMERA.has(parsed.cameraPreset as CameraPreset)
+      ? (parsed.cameraPreset as CameraPreset)
+      : DEFAULT_GAME_SETTINGS.cameraPreset;
+    const migratedCamera: CameraPreset =
+      !savedSince(CAMERA_25D_VERSION) && rawCamera === 'classic' ? 'table25d' : rawCamera;
+    const rawQuality = VALID_QUALITY.has(parsed.quality as GraphicsQuality)
+      ? (parsed.quality as GraphicsQuality)
+      : detectRecommendedQuality();
+    const migratedQuality: GraphicsQuality =
+      !savedSince(CAMERA_25D_VERSION) && rawQuality === 'high' ? detectRecommendedQuality() : rawQuality;
     return {
       masterVolume: clamp01(parsed.masterVolume, DEFAULT_GAME_SETTINGS.masterVolume),
       sfxVolume: clamp01(parsed.sfxVolume, DEFAULT_GAME_SETTINGS.sfxVolume),
@@ -123,16 +136,12 @@ export function loadGameSettings(): GameSettings {
       handScale: VALID_HAND_SCALE.has(parsed.handScale as HandScalePreset)
         ? (parsed.handScale as HandScalePreset)
         : DEFAULT_GAME_SETTINGS.handScale,
-      quality: VALID_QUALITY.has(parsed.quality as GraphicsQuality)
-        ? (parsed.quality as GraphicsQuality)
-        : DEFAULT_GAME_SETTINGS.quality,
+      quality: migratedQuality,
       animationsEnabled:
         typeof parsed.animationsEnabled === 'boolean'
           ? parsed.animationsEnabled
           : DEFAULT_GAME_SETTINGS.animationsEnabled,
-      cameraPreset: VALID_CAMERA.has(parsed.cameraPreset as CameraPreset)
-        ? (parsed.cameraPreset as CameraPreset)
-        : DEFAULT_GAME_SETTINGS.cameraPreset,
+      cameraPreset: migratedCamera,
       tileBackStyle: VALID_BACK.has(parsed.tileBackStyle as TileBackStyle)
         ? (parsed.tileBackStyle as TileBackStyle)
         : DEFAULT_GAME_SETTINGS.tileBackStyle,

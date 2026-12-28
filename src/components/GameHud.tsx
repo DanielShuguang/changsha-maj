@@ -114,7 +114,8 @@ const WIND_NAMES = ['东', '南', '西', '北'];
 const displayFan = (n: string) => (n === '全球人' ? '全求人' : n);
 
 const CAMERA_LABEL_MAP: Record<CameraPreset, string> = {
-  classic: '经典视角',
+  table25d: '2.5D 雀桌',
+  classic: '经典 3D',
   panoramic: '四猫全景',
   topdown: '俯视全局',
   closeup: '手牌特写',
@@ -132,14 +133,21 @@ function useTurnClock(
     const raw = Math.max(0, deadline - (Date.now() + clockOffsetMs));
     const clampedMs = Math.min(Math.max(1000, durationSec * 1000), raw);
     const sec = Math.ceil(clampedMs / 1000);
-    const progress = Math.min(1, clampedMs / Math.max(1000, durationSec * 1000));
+    const progress = Math.round(Math.min(1, clampedMs / Math.max(1000, durationSec * 1000)) * 40) / 40;
     return { sec, progress, urgent: sec <= 5 && sec > 0 };
   };
   const [clock, setClock] = useState(read);
   useEffect(() => {
     setClock(read());
     if (!active) return;
-    const id = window.setInterval(() => setClock(read()), 250);
+    const id = window.setInterval(() => {
+      const next = read();
+      setClock((prev) =>
+        prev.sec === next.sec && prev.progress === next.progress && prev.urgent === next.urgent
+          ? prev
+          : next,
+      );
+    }, 320);
     return () => clearInterval(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [deadline, durationSec, active, clockOffsetMs]);
@@ -534,7 +542,7 @@ const SeatNameplate: React.FC<{
   );
 };
 
-export const GameHud: React.FC<GameHudProps> = ({
+export const GameHud: React.FC<GameHudProps> = React.memo(({
   gangAction,
   room,
   labels,
@@ -861,18 +869,20 @@ export const GameHud: React.FC<GameHudProps> = ({
     room.viewerRole === 'spectator'
       ? [
           { id: 'spectator_follow', label: '侧后观战' },
+          { id: 'table25d', label: '2.5D 雀桌' },
           { id: 'spectator_overview', label: '茶馆全景' },
           { id: 'panoramic', label: '四猫全景' },
           { id: 'topdown', label: '俯视全局' },
         ]
       : [
-          { id: 'classic', label: '经典视角' },
+          { id: 'table25d', label: '2.5D 雀桌' },
+          { id: 'classic', label: '经典 3D' },
           { id: 'panoramic', label: '四猫全景' },
           { id: 'topdown', label: '俯视全局' },
           { id: 'closeup', label: '手牌特写' },
         ];
 
-  const activeCameraLabel = CAMERA_LABEL_MAP[cameraPreset] ?? '经典视角';
+  const activeCameraLabel = CAMERA_LABEL_MAP[cameraPreset] ?? '2.5D 雀桌';
 
   const hasSpecialSelfActions = Boolean(
     isMyDiscardTurn &&
@@ -2291,4 +2301,4 @@ export const GameHud: React.FC<GameHudProps> = ({
       </div>
     </div>
   );
-};
+});

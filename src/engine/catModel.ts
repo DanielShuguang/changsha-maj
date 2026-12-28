@@ -445,13 +445,9 @@ export function buildCatRig(config: CatConfig): CatRig {
   };
 
   const furRoughness = m.hairless ? 0.64 : 0.88;
-  // 有毛的部位加一层柔光(sheen)：掠射角泛起天鹅绒般的透光边，替代哑光塑料感；无毛猫保持皮肤质感
-  const furMaterial = (params: THREE.MeshStandardMaterialParameters) => trackMat(m.hairless
-    ? new THREE.MeshStandardMaterial(params)
-    : new THREE.MeshPhysicalMaterial({
-      // 柔光是叠加的亮色，颜色压暗才不会把深色毛（黑礼服）洗成灰
-      ...params, sheen: 1, sheenRoughness: 0.55, sheenColor: new THREE.Color(0x4f443b),
-    }));
+  // 统一使用轻量 MeshStandardMaterial，避免多只猫叠加 MeshPhysicalMaterial sheen 导致中低端显卡/WebGL2 掉帧
+  const furMaterial = (params: THREE.MeshStandardMaterialParameters) =>
+    trackMat(new THREE.MeshStandardMaterial(params));
 
   const headSurface = renderCoatTexture(config, 'head');
   const bodySurface = renderCoatTexture(config, 'body');
@@ -905,7 +901,7 @@ export function buildCatRig(config: CatConfig): CatRig {
     const color = side < 0 && calico
       ? '#2a282c' : config.colors.ears;
     const ear = new THREE.Mesh(trackGeo(sculptEar(spec, side, color, config.colors.innerEars)), earMat);
-    ear.castShadow = true;
+    ear.castShadow = false;
     // 耳尖略向前倾，耳腔朝前；放在耳朵网格上，不与动画驱动的 pivot 旋转冲突
     ear.rotation.x = 0.16;
     // 耳尖簇毛：沿耳尖方向翘出一撮细毛，挂在耳朵网格下随耳朵一起转动
@@ -1269,9 +1265,11 @@ export function updateCatIdleAnimation(
   const grin = THREE.MathUtils.smoothstep(glad, 0.7, 1) * 0.4 * Math.max(0, Math.sin(t * 1.3));
   const meow = Math.max(call, pulse(petTime, 0.16, 0.63), 0.58 * pulse(petTime, 0.8, 0.43),
     extra?.mouth ?? 0, grin, 0.12 * fear);
-  // 犹豫时皱眉（只到眉眼斜压，不到龇牙的程度）
-  rig.express(alert && blink === 0 ? close : lids, smile,
-    happy ? 0.48 + 0.19 * Math.sin(t * 8) : alert ? 0.31 : meow, 0.35 * doubt);
+  // 量化表情参数，避免情绪阻尼微弱抖动导致每帧重算眼/口曲面法线并反复上传 GPU 顶点缓冲
+  const q48 = (v: number) => Math.round(v * 48) / 48;
+  const closedArg = alert && blink === 0 ? close : lids;
+  const mouthArg = happy ? 0.48 + 0.19 * Math.sin(t * 8) : alert ? 0.31 : meow;
+  rig.express(q48(closedArg), q48(smile), q48(mouthArg), q48(0.35 * doubt));
 
   // 先转耳听声，再跟着歪头。两耳各自轻弹，失落时向外放平。
   const earTime = (t + phaseOffset * 1.7) % 6.2;

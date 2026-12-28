@@ -57,9 +57,9 @@ export function sculptHead(spec: CatBreedSpec) {
     return rz * Math.sqrt(1 - v * v) * front + relief(x, v) * front ** 2;
   }
 
-  // 保留原球面 UV 和正面中心 (0.5, 0.5)，旧涂装仍然跟随头部表面。
-  const segments = 64;
-  const rows = 40;
+  // 保留原球面 UV 和正面中心 (0.5, 0.5)，旧涂装仍然跟随头部表面；适度减面降 GPU 顶点数。
+  const segments = 44;
+  const rows = 28;
   const geometry = new THREE.SphereGeometry(1, segments, rows).rotateY(-Math.PI / 2);
   const p = geometry.getAttribute('position');
   for (let i = 0; i < p.count; i++) {
@@ -143,8 +143,8 @@ export function createIrisTexture(eyeColor: string, roundPupils = false) {
 /** 两眼共用一张曲面。眼睑合拢时只露出可见范围内的虹膜，不压扁瞳孔。 */
 export function createEyes(head: ReturnType<typeof sculptHead>) {
   const { eyeX, eyeY, eyeWidth, eyeHeight, surfaceZ } = head;
-  const cols = 28;
-  const rows = 12;
+  const cols = 20;
+  const rows = 8;
   const count = (cols + 1) * (rows + 1);
   const geometry = new THREE.BufferGeometry();
   const positions = new THREE.BufferAttribute(new Float32Array(count * 2 * 3), 3);
@@ -223,7 +223,7 @@ export function createEyes(head: ReturnType<typeof sculptHead>) {
 /** 上唇跟随胡须垫，张嘴时才展开下唇和舌尖。所有顶点沿口鼻曲面移动。 */
 export function createMouth(head: ReturnType<typeof sculptHead>, tabbyWhite: boolean) {
   const mouthY = -head.ry * 0.325;
-  const cols = 32, rows = 10;
+  const cols = 22, rows = 8;
   const geometry = new THREE.PlaneGeometry(1, 1, cols, rows);
   const positions = geometry.getAttribute('position') as THREE.BufferAttribute;
   positions.setUsage(THREE.DynamicDrawUsage);
@@ -282,7 +282,7 @@ export function sculptEar(
     new THREE.Vector3(0.28, -0.2, -0.12),
     new THREE.Vector3(-0.4, -0.19, 0.02),
   ], true);
-  const segments = 44;
+  const segments = 30;
   const shape = outline.getSpacedPoints(segments);
   const fur = new THREE.Color(coat);
   const pink = new THREE.Color(lining);

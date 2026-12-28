@@ -228,7 +228,7 @@ interface InternalRoom {
 const DISCARD_TIMEOUT_SEC = 15;
 const REACT_TIMEOUT_SEC = 10;
 // 给飞牌、伸爪及语音播报留出同步缓冲时间，避免动作过快抢跑。
-const ACTION_ANIMATION_MS = 650;
+const ACTION_ANIMATION_MS = 420;
 /** 狗叫整段表演时长（客户端脚本同长） */
 const DOG_BARK_MS = 4200;
 /** 胡牌后等胡牌动画播完再让输家变狗 */
@@ -936,11 +936,16 @@ export class RoomManager {
   private startRound(room: InternalRoom): void {
     if (room.turnTimer) clearTimeout(room.turnTimer);
     if (room.aiTimer) clearTimeout(room.aiTimer);
+    // 清理上一局遗留的互动/变狗延迟计时，避免点下一局后上一局输家突然变狗狂吠
+    for (const timer of room.fightTimers) clearTimeout(timer);
+    room.fightTimers.clear();
+    room.activeFights.clear();
 
     room.roundNumber += 1;
     room.phase = 'playing';
     room.settlement = null;
     room.lastDiscard = null;
+    room.lastAnim = null;
 
     room.pendingReactions.clear();
     room.submittedReactions.clear();
@@ -1045,7 +1050,7 @@ export class RoomManager {
         room.aiTimer = null;
         if (room.turnId !== id || room.phase !== 'playing' || room.turnPhase !== 'qishou') return;
         void this.decideAIQishou(room, id, seat.seatIndex);
-      }, 700);
+      }, 420);
     } else {
       room.turnTimer = setTimeout(() => {
         if (room.turnId !== id || room.phase !== 'playing' || room.turnPhase !== 'qishou') return;
@@ -1401,16 +1406,16 @@ export class RoomManager {
       Boolean(this.computeSelfActions(room, active.seatIndex)?.canHu);
 
     if ((active.isAI || active.isManaged) && !waitingHumanHu) {
-      let delayMs = room.isWatchAIOnly ? 1280 : 1120;
+      let delayMs = room.isWatchAIOnly ? 840 : 640;
       const isForced =
         active.gangRevealTiles.length > 0 ||
         ((active.isKaiShaiLocked || room.seaTile !== undefined) && active.drawnTile !== null);
       if (isForced) {
-        delayMs = 1050;
+        delayMs = 560;
       } else {
         const selfOpts = this.computeSelfActions(room, active.seatIndex);
         if (active.isAI && selfOpts?.canHu) {
-          delayMs = 950;
+          delayMs = 480;
         } else if (active.isAI && this.shouldUseNeuralPolicyForRoom(room)) {
           delayMs = computeAIThinkDelayMs(3, room.wall.length, room.isWatchAIOnly, false);
         } else {
@@ -1598,7 +1603,7 @@ export class RoomManager {
     if (!seat) return null;
     const view = this.buildPlayerView(room, seat.seatIndex);
     if (view.legalActions.length === 0) return null;
-    return await buildAIAdvice(policy, view, room.turnId, { deep });
+    return await buildAIAdvice(policy, view, room.turnId);
   }
 
   /** 供前端「读牌雷达」使用 Gen 4 配套公开视角推演三家听口与手牌放铳风险。 */
@@ -2020,12 +2025,17 @@ export class RoomManager {
     const autoHu = [...room.submittedReactions.values()].some((c) => c.action === 'hu');
 
     if (!hasHumanReactor || (autoHu && !waitingHuman)) {
-      const reactDelay = computeAIThinkDelayMs(
-        maxReactComplexity,
-        room.wall.length,
-        room.isWatchAIOnly,
-        true,
-      );
+      const hasNonPassAction = [...room.submittedReactions.values()].some((c) => c.action !== 'pass');
+      const reactDelay = hasNonPassAction
+        ? computeAIThinkDelayMs(
+            maxReactComplexity,
+            room.wall.length,
+            room.isWatchAIOnly,
+            true,
+          )
+        : room.isWatchAIOnly
+          ? 340
+          : 220;
       room.aiTimer = setTimeout(() => {
         room.aiTimer = null;
         if (room.turnId !== turnId || room.phase !== 'playing' || room.turnPhase !== 'react') return;
@@ -2165,7 +2175,7 @@ export class RoomManager {
 
         room.currentTurnSeat = actor.seatIndex;
         this.setAnim(room, 'peng', actor.seatIndex, fromSeat, tile, '碰');
-        this.beginDiscardPhase(room, 280);
+        this.beginDiscardPhase(room, 180);
         return;
       }
     }
@@ -2194,7 +2204,7 @@ export class RoomManager {
 
         room.currentTurnSeat = actor.seatIndex;
         this.setAnim(room, 'chi', actor.seatIndex, fromSeat, tile, '吃');
-        this.beginDiscardPhase(room, 280);
+        this.beginDiscardPhase(room, 180);
         return;
       }
     }
@@ -2361,7 +2371,7 @@ export class RoomManager {
       } else {
         this.answerSea(room, false);
       }
-    }, seat.isAI ? 1050 : REACT_TIMEOUT_SEC * 1000 + ACTION_ANIMATION_MS);
+    }, seat.isAI ? 580 : REACT_TIMEOUT_SEC * 1000 + ACTION_ANIMATION_MS);
     this.broadcastState(room);
   }
 
@@ -2428,7 +2438,7 @@ export class RoomManager {
       if (room.aiTimer) clearTimeout(room.aiTimer);
       room.aiTimer = setTimeout(() => {
         if (room.turnId === id && seat.drawnTile !== null) this.executeDiscard(room, seatIdx, seat.drawnTile);
-      }, 1150);
+      }, 620);
     }
   }
 
@@ -2561,9 +2571,11 @@ export class RoomManager {
       };
     });
 
-    // 输家（本局净收支为负）变成狗狗狂吠，等胡牌动画先播完
+    // 输家（本局净收支为负）变成狗狗狂吠，等胡牌动画先播完；若已开始下一局则跳过
     const losers = [0, 1, 2, 3].filter((i) => roundDeltas[i] < 0);
+    const settledRound = room.roundNumber;
     this.trackRoomTimer(room, () => {
+      if (room.phase !== 'round_end' || room.roundNumber !== settledRound) return;
       for (const i of losers) this.startDogBark(room, i, 'lose');
     }, DOG_LOSE_DELAY_MS);
 
@@ -2635,6 +2647,7 @@ export class RoomManager {
       });
       this.setAnim(room, 'hu', win.winnerSeat, loserSeat ?? undefined, win.winningTile, win.fanNames.join(' · '));
     }
+    room.turnId++;
     this.persistRoundPaipu(room, room.settlement);
     this.broadcastState(room);
   }
@@ -2744,6 +2757,7 @@ export class RoomManager {
         this.store.recordRoundStats(s.userId, { won: false, daHu: false, scoreDelta: roundDeltas[i] });
       }
     }
+    room.turnId++;
     this.persistRoundPaipu(room, room.settlement);
     this.broadcastState(room);
   }

@@ -11,12 +11,14 @@ import type {
   TileBackStyle,
   WinDetail,
 } from '../shared/types';
-import { Trophy, RotateCw, Home, Crown, Sparkles, BarChart3, Layers } from './icons';
+import { Trophy, RotateCw, Home, Crown, Sparkles, BarChart3, Layers, Eye } from './icons';
 
 interface SettlementModalProps {
   room: RoomStateSnapshot;
   myUserId: string;
   backStyle?: TileBackStyle;
+  peekingBoard?: boolean;
+  onTogglePeekBoard?: () => void;
   onNextRound: () => void;
   onReturnLobby: () => void;
 }
@@ -203,6 +205,8 @@ export const SettlementModal: React.FC<SettlementModalProps> = ({
   room,
   myUserId,
   backStyle = 'jade',
+  peekingBoard = false,
+  onTogglePeekBoard,
   onNextRound,
   onReturnLobby,
 }) => {
@@ -210,21 +214,89 @@ export const SettlementModal: React.FC<SettlementModalProps> = ({
   const totalRounds = room.settings.totalRounds ?? 4;
   const isMatchOver = Boolean(st && (st.isMatchOver || room.roundNumber >= totalRounds));
   const [activeTab, setActiveTab] = useState<'match' | 'round'>(isMatchOver ? 'match' : 'round');
+  const [startingNext, setStartingNext] = useState(false);
+
+  const canRestart = room.isSinglePlayer || room.isWatchAIOnly || room.hostUserId === myUserId;
 
   useEffect(() => {
     setActiveTab(isMatchOver ? 'match' : 'round');
+    setStartingNext(false);
   }, [st?.settlementId, isMatchOver]);
+
+  const triggerNextRound = () => {
+    if (!canRestart || startingNext) return;
+    setStartingNext(true);
+    onNextRound();
+  };
+
+  useEffect(() => {
+    if (!startingNext) return;
+    const timer = window.setTimeout(() => setStartingNext(false), 3500);
+    return () => clearTimeout(timer);
+  }, [startingNext]);
+
+  // 支持按 Enter / 空格直接连开下一局，胡牌后一气呵成
+  useEffect(() => {
+    if (!st || !canRestart || startingNext) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.repeat) return;
+      const tag = (document.activeElement as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (e.code === 'Enter' || e.code === 'Space') {
+        e.preventDefault();
+        triggerNextRound();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [st?.settlementId, canRestart, startingNext]);
 
   if (!st) return null;
 
   const snapshots = buildPlayerSnapshots(room);
-  const canRestart = room.isSinglePlayer || room.isWatchAIOnly || room.hostUserId === myUserId;
   const topScore = Math.max(...snapshots.map((p) => p.finalScore));
   const { title, subtitle } = getHeroHeadline(room);
   const matchSummary = isMatchOver
     ? st.matchSummary ?? buildFallbackMatchSummary(room, snapshots)
     : null;
   const showMatchView = Boolean(isMatchOver && matchSummary && activeTab === 'match');
+
+  if (peekingBoard) {
+    return (
+      <div className="pointer-events-none fixed inset-x-0 bottom-5 z-50 flex justify-center px-3">
+        <div className="th-panel th-animate-callout pointer-events-auto flex flex-wrap items-center gap-2.5 rounded-xl border-[#dfc070]/70 px-4 py-2.5 shadow-2xl">
+          <span className="font-display text-sm font-bold text-[#fff1d4]">{title}</span>
+          {onTogglePeekBoard && (
+            <button
+              type="button"
+              onClick={onTogglePeekBoard}
+              className="th-btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold"
+            >
+              <Trophy className="h-3.5 w-3.5 text-[#dfc070]" />
+              回到结算
+            </button>
+          )}
+          {canRestart && (
+            <button
+              type="button"
+              data-start="true"
+              disabled={startingNext}
+              onClick={triggerNextRound}
+              className="th-btn-primary inline-flex items-center gap-1.5 rounded-lg px-4 py-1.5 text-xs font-bold disabled:opacity-70"
+            >
+              <RotateCw className={`h-3.5 w-3.5 ${startingNext ? 'animate-spin' : ''}`} />
+              {startingNext
+                ? '正在发牌…'
+                : isMatchOver
+                  ? `再来一场（${totalRounds} 局）`
+                  : `下一局（第 ${room.roundNumber + 1}/${totalRounds} 局）`}
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
 
   const myPlayerSummary =
     matchSummary && room.viewerRole === 'player'
@@ -839,7 +911,17 @@ export const SettlementModal: React.FC<SettlementModalProps> = ({
                 ? '抓鸟规则：1/5/9 命中赢家，2/6 下家，3/7 对家，4/8 上家，每中一次翻倍'
                 : '荒庄流局自动顺延下一位庄家'}
           </span>
-          <div className="ml-auto flex items-center gap-2.5">
+          <div className="ml-auto flex flex-wrap items-center gap-2">
+            {onTogglePeekBoard && (
+              <button
+                type="button"
+                onClick={onTogglePeekBoard}
+                className="th-btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold sm:text-sm"
+              >
+                <Eye className="h-4 w-4 text-[#dfc070]" />
+                查看牌桌
+              </button>
+            )}
             {isMatchOver && (
               <button
                 type="button"
@@ -871,13 +953,16 @@ export const SettlementModal: React.FC<SettlementModalProps> = ({
               <button
                 type="button"
                 data-start="true"
-                onClick={onNextRound}
-                className="th-btn-primary inline-flex items-center gap-1.5 rounded-lg px-5 py-1.5 text-xs font-bold sm:text-sm"
+                disabled={startingNext}
+                onClick={triggerNextRound}
+                className="th-btn-primary inline-flex items-center gap-1.5 rounded-lg px-5 py-1.5 text-xs font-bold disabled:opacity-75 sm:text-sm"
               >
-                <RotateCw className="h-4 w-4" />
-                {isMatchOver
-                  ? `再来一场（${totalRounds} 局）`
-                  : `继续下一局（第 ${room.roundNumber + 1}/${totalRounds} 局）`}
+                <RotateCw className={`h-4 w-4 ${startingNext ? 'animate-spin' : ''}`} />
+                {startingNext
+                  ? '正在发牌…'
+                  : isMatchOver
+                    ? `再来一场（${totalRounds} 局）`
+                    : `继续下一局（第 ${room.roundNumber + 1}/${totalRounds} 局）`}
               </button>
             )}
           </div>

@@ -66,6 +66,7 @@ export interface CatConfig {
 export type TileBackStyle = 'jade' | 'amber' | 'azure';
 
 export type CameraPreset =
+  | 'table25d'
   | 'classic'
   | 'panoramic'
   | 'topdown'

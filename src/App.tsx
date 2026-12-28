@@ -21,15 +21,13 @@ import { CatAvatar } from './components/CatAvatar';
 import { RoomLobbyModal } from './components/RoomLobbyModal';
 import { GameHud } from './components/GameHud';
 import { PerfOverlay } from './components/PerfOverlay';
+import { SettlementModal } from './components/SettlementModal';
 
 const CatWorkshopModal = React.lazy(() =>
   import('./components/CatWorkshopModal').then((m) => ({ default: m.CatWorkshopModal })),
 );
 const InviteCodeModal = React.lazy(() =>
   import('./components/InviteCodeModal').then((m) => ({ default: m.InviteCodeModal })),
-);
-const SettlementModal = React.lazy(() =>
-  import('./components/SettlementModal').then((m) => ({ default: m.SettlementModal })),
 );
 const SettingsModal = React.lazy(() =>
   import('./components/SettingsModal').then((m) => ({ default: m.SettingsModal })),
@@ -171,6 +169,8 @@ export default function App() {
   const [showPaipuModal, setShowPaipuModal] = useState(false);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [showPauseModal, setShowPauseModal] = useState(false);
+  const [settlementReadyId, setSettlementReadyId] = useState<string | null>(null);
+  const [peekingSettlementBoard, setPeekingSettlementBoard] = useState(false);
   const [fightTarget, setFightTarget] = useState<{
     type: 'seat' | 'spectator';
     id: string;
@@ -199,18 +199,43 @@ export default function App() {
     sceneRef.current?.setTingMarkersVisible(active);
   }, []);
 
-  const mySeatHandCount =
+  const mySeatHandSig =
     roomState?.phase === 'playing' && roomState.viewerRole === 'player'
-      ? roomState.players[roomState.viewerSeat]?.handCount ?? 0
-      : 0;
+      ? `${roomState.players[roomState.viewerSeat]?.hand?.join(',') ?? ''}|${roomState.players[roomState.viewerSeat]?.drawnTile ?? ''}`
+      : '';
   const mySeatCanHu = Boolean(roomState?.mySelfActions?.canHu);
   const mySeatMustDiscardDrawn = Boolean(
     roomState?.viewerRole === 'player' && roomState.players[roomState.viewerSeat]?.mustDiscardDrawnTile,
   );
 
+  // 仅在自己手牌变化、进结算或必须胡/锁听时清空选牌；对手摸打期间保留玩家预选牌，轮到自己可一键顺滑出牌
   useEffect(() => {
     setSelectedHandKey(null);
-  }, [roomState?.phase, mySeatHandCount, mySeatCanHu, mySeatMustDiscardDrawn]);
+  }, [roomState?.phase, roomState?.roundNumber, mySeatHandSig, mySeatCanHu, mySeatMustDiscardDrawn]);
+
+  // 胡牌/流局后留出短暂牌桌亮牌庆祝节拍（约 720ms / 流局 380ms），再弹出结算弹窗；可点击横幅跳过
+  const settlementId =
+    roomState?.phase === 'round_end' && roomState.settlement
+      ? roomState.settlement.settlementId ?? `${roomState.roomCode}_r${roomState.roundNumber}`
+      : null;
+  const settlementIsWin = Boolean(roomState?.settlement && roomState.settlement.wins.length > 0);
+  useEffect(() => {
+    setPeekingSettlementBoard(false);
+    if (!settlementId) {
+      setSettlementReadyId(null);
+      return;
+    }
+    const delayMs = settlementIsWin ? 720 : 380;
+    const timer = window.setTimeout(() => setSettlementReadyId(settlementId), delayMs);
+    return () => clearTimeout(timer);
+  }, [settlementId, settlementIsWin]);
+
+  const showSettlementModal = Boolean(
+    roomState?.phase === 'round_end' && settlementId && settlementReadyId === settlementId,
+  );
+  const showRoundEndBeat = Boolean(
+    roomState?.phase === 'round_end' && settlementId && settlementReadyId !== settlementId,
+  );
 
   useEffect(() => {
     if (!roomState || roomState.phase === 'lobby') {
@@ -383,8 +408,22 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sendWs]);
 
-  const backgroundCovered = showWorkshop || showSettingsModal || showPaipuModal ||
-    !!inviteModalTab || showPauseModal || roomState?.phase === 'round_end';
+  const handleDiscardTile = useCallback(
+    (code: TileCode) => {
+      sceneRef.current?.startLocalDiscard(code, selectedKeyRef.current);
+      setSelectedHandKey(null);
+      sendWs({ type: 'game:discard', tile: code });
+    },
+    [sendWs],
+  );
+
+  const backgroundCovered =
+    showWorkshop ||
+    showSettingsModal ||
+    showPaipuModal ||
+    !!inviteModalTab ||
+    showPauseModal ||
+    (showSettlementModal && !peekingSettlementBoard);
   useEffect(() => {
     sceneRef.current?.setBackgroundCovered(backgroundCovered);
   }, [backgroundCovered]);
@@ -479,28 +518,46 @@ export default function App() {
           if (typeof msg.serverTime === 'number') {
             setServerClockOffsetMs(msg.serverTime - Date.now());
           }
+          const prevRoom = roomRef.current;
           const nextState = msg.state as RoomStateSnapshot;
           if (
-            roomRef.current?.turnId !== nextState.turnId ||
-            roomRef.current?.phase !== nextState.phase
+            prevRoom?.turnId !== nextState.turnId ||
+            prevRoom?.phase !== nextState.phase
           ) {
             inFlightRef.current = null;
           }
-          if (roomRef.current?.turnId !== nextState.turnId) setSelectedHandKey(null);
+          // 从结算进入下一局时立即截断上一局胡牌语音与弹窗状态，衔接更干脆
+          if (
+            prevRoom &&
+            nextState.phase === 'playing' &&
+            (prevRoom.phase === 'round_end' || prevRoom.roundNumber !== nextState.roundNumber)
+          ) {
+            voiceManager.stop();
+            setPeekingSettlementBoard(false);
+            setSettlementReadyId(null);
+            setSelectedHandKey(null);
+          }
+          if (Boolean(msg.silent) && nextState.phase === 'round_end' && nextState.settlement) {
+            setSettlementReadyId(
+              nextState.settlement.settlementId ?? `${nextState.roomCode}_r${nextState.roundNumber}`,
+            );
+          }
           setRoomState(nextState);
           sceneRef.current?.syncRoomState(nextState, userRef.current?.id ?? null, {
             silent: Boolean(msg.silent),
           });
           if (nextState.viewerRole === 'spectator') {
             setSettings((prev) =>
-              prev.cameraPreset.startsWith('spectator_') || prev.cameraPreset === 'topdown'
+              prev.cameraPreset.startsWith('spectator_') ||
+              prev.cameraPreset === 'topdown' ||
+              prev.cameraPreset === 'table25d'
                 ? prev
                 : { ...prev, cameraPreset: 'spectator_follow' },
             );
           } else {
             setSettings((prev) =>
               prev.cameraPreset.startsWith('spectator_')
-                ? { ...prev, cameraPreset: 'classic' }
+                ? { ...prev, cameraPreset: 'table25d' }
                 : prev,
             );
           }
@@ -768,8 +825,7 @@ export default function App() {
       } else if (e.code === 'Enter') {
         if (rm.turnPhase === 'discard' && rm.currentTurnSeat === rm.viewerSeat) {
           if (myP.mustDiscardDrawnTile && myP.drawnTile !== null) {
-            setSelectedHandKey(null);
-            sendWs({ type: 'game:discard', tile: myP.drawnTile });
+            handleDiscardTile(myP.drawnTile);
             return;
           }
           if (!selectedKeyRef.current) return;
@@ -779,8 +835,7 @@ export default function App() {
             code = myP.hand[Number(selectedKeyRef.current.slice(2))] ?? null;
           }
           if (code !== null) {
-            setSelectedHandKey(null);
-            sendWs({ type: 'game:discard', tile: code });
+            handleDiscardTile(code);
           }
         }
       }
@@ -1431,7 +1486,7 @@ export default function App() {
           <div className="hidden shrink-0 justify-center sm:flex [@media(max-height:560px)]:hidden">
             {user && (
               <div className="th-pill rounded-md px-3.5 py-1 text-[11px] text-[#cbb697]">
-                轻点手牌选牌 · 再点出牌 · 悬停牌河查看高清牌面 · 点击对手猫咪可发起茶馆互动
+                轻点手牌选牌 · 再点或上滑顺畅出牌 · 悬停牌河看大图 · 点击对手猫咪可发起茶馆互动
               </div>
             )}
           </div>
@@ -1485,7 +1540,7 @@ export default function App() {
           onOpenPause={() => setShowPauseModal(true)}
           onLeaveRoom={handleLeaveRoom}
           onSelectHandKey={setSelectedHandKey}
-          onDiscardTile={(tile) => sendWs({ type: 'game:discard', tile })}
+          onDiscardTile={handleDiscardTile}
           onSelfAction={(action, tile) => sendWs({ type: 'game:self_action', action, tile })}
           onReact={(action, chiPair) => sendWs({ type: 'game:react', action, chiPair })}
           onOpenFightTarget={setFightTarget}
@@ -1503,17 +1558,49 @@ export default function App() {
         />
       )}
 
-      {/* ==================== 真实麻将牌型结算弹窗 ==================== */}
-      {roomState && roomState.phase === 'round_end' && user && (
-        <Suspense fallback={<ModalLoading />}>
-          <SettlementModal
-            room={roomState}
-            myUserId={user.id}
-            backStyle={settings.tileBackStyle}
-            onNextRound={() => sendWs({ type: 'room:start' })}
-            onReturnLobby={handleLeaveRoom}
-          />
-        </Suspense>
+      {/* ==================== 胡牌/流局短暂亮牌庆祝横幅（可点按立即进结算） ==================== */}
+      {showRoundEndBeat && roomState?.settlement && (
+        <button
+          type="button"
+          onClick={() => settlementId && setSettlementReadyId(settlementId)}
+          className="fixed inset-0 z-40 flex items-center justify-center bg-transparent"
+          aria-label="查看本局结算"
+        >
+          <div className="th-animate-callout rounded-2xl border-2 border-[#f3cf76]/90 bg-gradient-to-r from-[#5a1711]/95 via-[#842318]/95 to-[#5a1711]/95 px-8 py-3.5 text-center shadow-[0_12px_40px_rgba(0,0,0,0.65)]">
+            <div className="font-display text-3xl font-black tracking-widest text-[#fff3d2] drop-shadow">
+              {roomState.settlement.wins.length > 0
+                ? roomState.settlement.isSelfDraw
+                  ? '自摸胡牌！'
+                  : '胡 牌！'
+                : '荒庄流局'}
+            </div>
+            {roomState.settlement.wins.length > 0 && (
+              <div className="mt-1 text-xs font-bold tracking-wider text-[#f7db94]">
+                {roomState.settlement.wins
+                  .map((w) => roomState.players[w.winnerSeat]?.catConfig.name)
+                  .filter(Boolean)
+                  .join('、')}{' '}
+                · {roomState.settlement.fanNames.join(' · ')}
+              </div>
+            )}
+          </div>
+        </button>
+      )}
+
+      {/* ==================== 真实麻将牌型结算弹窗（静态导入，零 Suspense 闪屏） ==================== */}
+      {showSettlementModal && roomState && user && (
+        <SettlementModal
+          room={roomState}
+          myUserId={user.id}
+          backStyle={settings.tileBackStyle}
+          peekingBoard={peekingSettlementBoard}
+          onTogglePeekBoard={() => setPeekingSettlementBoard((v) => !v)}
+          onNextRound={() => {
+            voiceManager.stop();
+            sendWs({ type: 'room:start' });
+          }}
+          onReturnLobby={handleLeaveRoom}
+        />
       )}
 
       {/* ==================== 牌局菜单与规则速览 ==================== */}
