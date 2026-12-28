@@ -949,7 +949,7 @@ export const SettlementModal: React.FC<SettlementModalProps> = ({
               <Home className="h-4 w-4" />
               返回大厅
             </button>
-            {canRestart && (
+            {canRestart ? (
               <button
                 type="button"
                 data-start="true"
@@ -964,6 +964,10 @@ export const SettlementModal: React.FC<SettlementModalProps> = ({
                     ? `再来一场（${totalRounds} 局）`
                     : `继续下一局（第 ${room.roundNumber + 1}/${totalRounds} 局）`}
               </button>
+            ) : (
+              <span className="inline-flex items-center rounded-lg border border-[#5a3d28]/75 bg-[#20130c] px-3 py-1.5 text-xs font-semibold text-[#dfc070]">
+                {isMatchOver ? '等待房主开启新一轮…' : '等待房主开启下一局…'}
+              </span>
             )}
           </div>
         </div>

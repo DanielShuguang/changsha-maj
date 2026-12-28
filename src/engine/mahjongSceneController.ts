@@ -12,6 +12,12 @@ import { inspectRendererBackend, type ActiveRenderBackend } from './rendererBack
 import { teahouseAudio } from './audio';
 import { createDefaultCatConfig } from '../shared/catBreeds';
 import { getSpectatorSeatPose } from '../shared/matchConfig';
+import {
+  computeStageDragDelta,
+  mapClientPointToNdc,
+  mapClientPointToStage,
+} from '../shared/mobileViewport';
+import { triggerHaptic } from '../shared/playAssist';
 import type { GraphicsQuality, HandScalePreset } from '../shared/gameSettings';
 import type {
   CameraPreset,
@@ -48,6 +54,7 @@ export interface ProjectedHandTileAnchor {
 export interface SceneCallbacks {
   onSelectHandTile: (tileIndex: number, tileCode: TileCode, isDrawnSlot: boolean) => void;
   onCancelSelection?: () => void;
+  onEmptyTableClick?: () => void;
   onDiscardHandTile: (tileCode: TileCode) => void;
   onClickOpponentCat: (serverSeatIndex: number, screenX: number, screenY: number) => void;
   onClickSpectatorCat: (spectatorId: string, screenX: number, screenY: number) => void;
@@ -198,7 +205,10 @@ export class MahjongSceneController {
     startedAt: number;
     liftPx: number;
     dragging: boolean;
+    scrubbing: boolean;
+    thresholdCrossed: boolean;
   } | null = null;
+  private stageRotated90 = false;
   private latestDrawnMeshBySeat: (THREE.Group | null)[] = [null, null, null, null];
   private latestDrawnWorldBySeat: (THREE.Vector3 | null)[] = [null, null, null, null];
   private latestDiscardMesh: THREE.Group | null = null;
@@ -319,6 +329,7 @@ export class MahjongSceneController {
     this.renderer.domElement.style.display = 'block';
     this.renderer.domElement.style.width = '100%';
     this.renderer.domElement.style.height = '100%';
+    this.renderer.domElement.style.touchAction = 'none';
     container.appendChild(this.renderer.domElement);
 
     // 悬停牌河/副露小牌时的高清真实麻将牌悬浮预览（复用同一 1024×1344 源图）
@@ -747,10 +758,24 @@ export class MahjongSceneController {
     if (!enabled) this.clearFlyingTiles();
   }
 
+  setStageRotated90(rotated: boolean): void {
+    if (this.stageRotated90 === rotated) return;
+    this.stageRotated90 = rotated;
+    this.dragTileState = null;
+    this.clearHover();
+    requestAnimationFrame(() => this.handleResize());
+  }
+
   setSelectedHandKey(key: string | null): void {
     if (this.selectedHandKey === key) return;
     this.selectedHandKey = key;
     this.lastLabelEmit = 0;
+    if (key) {
+      const entry = this.handTileMeshes.find((h) => h.mesh.userData.handKey === key);
+      if (entry) this.applySameTileHighlight(entry.code);
+    } else if (!this.hoveredHandKey) {
+      this.clearSameTileHighlights();
+    }
   }
 
   setTingMarkersVisible(active: boolean): void {
@@ -1438,7 +1463,14 @@ export class MahjongSceneController {
         this.drawnSlotBar.position.set(drawnSlotX, yBase + 0.005, useTwoTierPortrait ? 1.125 : 1.072);
       }
 
-      const oldHandLocked = isSelfFront && (p.isKaiShaiLocked || p.mustDiscardDrawnTile);
+      const allHandDecisionLocked =
+        isSelfFront &&
+        state.phase === 'playing' &&
+        (state.turnPhase === 'haidi' ||
+          Boolean(state.mySelfActions?.canHu) ||
+          Boolean(p.gangRevealTiles?.length));
+      const oldHandLocked =
+        isSelfFront && (p.isKaiShaiLocked || p.mustDiscardDrawnTile || allHandDecisionLocked);
       const qishouRevealList = p.qishouRevealTiles ?? [];
       const qishouRevealCounts = new Array<number>(27).fill(0);
       for (const rc of qishouRevealList) {
@@ -1557,6 +1589,10 @@ export class MahjongSceneController {
             mesh.position.y = standY + 0.052;
           }
           if (isSelfFront) {
+            if (allHandDecisionLocked) {
+              const face = mesh.getObjectByName('tile_face') as THREE.Mesh | undefined;
+              if (face) face.material = this.tilePool.getDisabledFaceMaterial(code);
+            }
             mesh.userData = { handKey: 'drawn', tileCode: code, isDrawn: true, index: regularCount };
             this.trackFace(mesh, code, true);
             this.handTileMeshes.push({
@@ -1567,7 +1603,7 @@ export class MahjongSceneController {
               baseX: dx,
               baseY: standY,
               baseZ: dz,
-              playable: true,
+              playable: !allHandDecisionLocked,
               qishouRevealed: isDrawnQishouMarked,
             });
           }
@@ -2027,12 +2063,44 @@ export class MahjongSceneController {
     }
   }
 
+  private applySameTileHighlight(code: TileCode): void {
+    if (!this.sameTileHighlightEnabled) return;
+    if (this.highlighted === code) return;
+    this.clearSameTileHighlights();
+    this.highlighted = code;
+    const hiMat = this.tilePool.getHighlightFaceMaterial(code);
+    for (const face of this.publicFaces) {
+      if (face.userData.code === code) {
+        face.material = hiMat;
+        this.highlightedFaces.push(face);
+      }
+    }
+    for (let i = 0; i < this.staticFaceCount; i++) {
+      if (this.staticFaceCodes[i] === code) {
+        this.staticFaceHighlightAttr.setX(i, 1);
+        this.highlightedStaticIndices.push(i);
+      }
+    }
+    if (this.highlightedStaticIndices.length > 0) {
+      this.staticFaceHighlightAttr.needsUpdate = true;
+    }
+  }
+
   private clearHover = () => {
     cancelAnimationFrame(this.hoverFrame);
     this.hoverFrame = 0;
     this.setHoveredHandKey(null);
     this.hoverTip.style.display = 'none';
     this.renderer.domElement.style.cursor = 'default';
+    if (this.selectedHandKey) {
+      const selected = this.handTileMeshes.find(
+        (h) => h.mesh.userData.handKey === this.selectedHandKey,
+      );
+      if (selected) {
+        this.applySameTileHighlight(selected.code);
+        return;
+      }
+    }
     this.clearSameTileHighlights();
   };
 
@@ -2046,16 +2114,62 @@ export class MahjongSceneController {
   }
 
   private handleHover = (e: PointerEvent) => {
-    // 拖拽手牌上滑出牌时实时跟随抬升，不做额外射线检测
+    // 拖拽手牌：支持「横向划选切换手牌 + 上滑拉升出牌临界反馈」
     if (this.dragTileState && e.pointerId === this.dragTileState.pointerId) {
-      const dy = this.dragTileState.startY - e.clientY;
-      if (dy > 16) {
-        this.dragTileState.dragging = true;
-        this.dragTileState.liftPx = Math.min(110, dy);
-        this.selectedHandKey = this.dragTileState.key;
+      const drag = this.dragTileState;
+      const { dx, dyUp } = computeStageDragDelta(
+        drag.startX,
+        drag.startY,
+        e.clientX,
+        e.clientY,
+        this.stageRotated90,
+      );
+
+      if (!drag.dragging && this.canDiscardHandTileNow() && dyUp > 18 && dyUp > Math.abs(dx) * 0.85) {
+        drag.dragging = true;
+        drag.scrubbing = false;
+        drag.liftPx = Math.min(116, dyUp);
+        this.selectedHandKey = drag.key;
+        this.applySameTileHighlight(drag.code);
         this.renderer.domElement.style.cursor = 'grabbing';
-      } else if (this.dragTileState.dragging) {
-        this.dragTileState.liftPx = Math.max(0, dy);
+        if (dyUp >= 40 && !drag.thresholdCrossed) {
+          drag.thresholdCrossed = true;
+          triggerHaptic('threshold');
+        }
+        return;
+      }
+
+      if (drag.dragging) {
+        drag.liftPx = Math.max(0, Math.min(116, dyUp));
+        if (dyUp >= 40 && !drag.thresholdCrossed) {
+          drag.thresholdCrossed = true;
+          triggerHaptic('threshold');
+        } else if (dyUp < 32 && drag.thresholdCrossed) {
+          drag.thresholdCrossed = false;
+        }
+        return;
+      }
+
+      // 横向划选：手指滑过其他可打手牌时立即切换选中与同张高亮，再顺势上滑即可直接打出
+      if (Math.abs(dx) > 10 || drag.scrubbing) {
+        drag.scrubbing = true;
+        const hit = this.raycastHandTileAt(e.clientX, e.clientY);
+        if (hit && hit.key !== drag.key) {
+          const entry = this.handTileMeshes.find((h) => h.mesh.userData.handKey === hit.key);
+          if (entry && entry.playable) {
+            drag.key = hit.key;
+            drag.code = hit.code;
+            drag.index = hit.index;
+            drag.isDrawn = hit.isDrawn;
+            drag.startX = e.clientX;
+            drag.startY = e.clientY;
+            drag.startedAt = performance.now();
+            this.selectedHandKey = hit.key;
+            this.applySameTileHighlight(hit.code);
+            this.callbacks.onSelectHandTile(hit.index, hit.code, hit.isDrawn);
+            triggerHaptic('select');
+          }
+        }
       }
       return;
     }
@@ -2064,10 +2178,8 @@ export class MahjongSceneController {
     this.hoverFrame = requestAnimationFrame(() => {
       this.hoverFrame = 0;
       const rect = this.renderer.domElement.getBoundingClientRect();
-      this._ndc.set(
-        (2 * (e.clientX - rect.left)) / rect.width - 1,
-        1 - (2 * (e.clientY - rect.top)) / rect.height,
-      );
+      const ndc = mapClientPointToNdc(e.clientX, e.clientY, rect, this.stageRotated90);
+      this._ndc.set(ndc.x, ndc.y);
       this._raycaster.setFromCamera(this._ndc, this.camera);
       const hit = this._raycaster
         .intersectObjects(this.hoverTargets, false)
@@ -2101,29 +2213,7 @@ export class MahjongSceneController {
         const matchEntry = this.handTileMeshes.find((h) => h.mesh.userData.handKey === handKey);
         this.setHoveredHandKey(matchEntry?.playable ? (handKey ?? null) : null);
         this.renderer.domElement.style.cursor = matchEntry?.playable ? 'pointer' : 'not-allowed';
-
-        if (this.sameTileHighlightEnabled) {
-          if (this.highlighted !== code) {
-            this.clearSameTileHighlights();
-            this.highlighted = code;
-            const hiMat = this.tilePool.getHighlightFaceMaterial(code);
-            for (const face of this.publicFaces) {
-              if (face.userData.code === code) {
-                face.material = hiMat;
-                this.highlightedFaces.push(face);
-              }
-            }
-            for (let i = 0; i < this.staticFaceCount; i++) {
-              if (this.staticFaceCodes[i] === code) {
-                this.staticFaceHighlightAttr.setX(i, 1);
-                this.highlightedStaticIndices.push(i);
-              }
-            }
-            if (this.highlightedStaticIndices.length > 0) {
-              this.staticFaceHighlightAttr.needsUpdate = true;
-            }
-          }
-        }
+        this.applySameTileHighlight(code);
       } else {
         this.setHoveredHandKey(null);
         this.renderer.domElement.style.cursor = 'default';
@@ -2141,8 +2231,9 @@ export class MahjongSceneController {
         this.hoverTip.style.display = 'flex';
         const tipW = 92;
         const tipH = 128;
-        const left = Math.max(12, Math.min(window.innerWidth - tipW - 12, e.clientX + 16));
-        const top = Math.max(54, Math.min(window.innerHeight - tipH - 96, e.clientY - tipH - 10));
+        const stagePt = mapClientPointToStage(e.clientX, e.clientY, rect, this.stageRotated90);
+        const left = Math.max(12, Math.min(stagePt.width - tipW - 12, stagePt.x + 16));
+        const top = Math.max(54, Math.min(stagePt.height - tipH - 96, stagePt.y - tipH - 10));
         this.hoverTip.style.left = `${left}px`;
         this.hoverTip.style.top = `${top}px`;
       }
@@ -2173,8 +2264,8 @@ export class MahjongSceneController {
   } | null {
     if (this.handTileMeshes.length === 0) return null;
     const rect = this.renderer.domElement.getBoundingClientRect();
-    this._ndc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
-    this._ndc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+    const ndc = mapClientPointToNdc(clientX, clientY, rect, this.stageRotated90);
+    this._ndc.set(ndc.x, ndc.y);
     this._raycaster.setFromCamera(this._ndc, this.camera);
 
     // 包含刚摸入正在落位的新牌，彻底消除摸牌后 0.5 秒点击失灵的盲区（复用数组避免高频 GC）
@@ -2216,21 +2307,31 @@ export class MahjongSceneController {
     const now = performance.now();
     this.pointerDownInfo = { id: e.pointerId, x: e.clientX, y: e.clientY, at: now };
 
-    if (this.mode === 'game' && this.canDiscardHandTileNow()) {
+    if (
+      this.mode === 'game' &&
+      this.roomState?.phase === 'playing' &&
+      this.roomState.viewerRole === 'player' &&
+      this.handTileMeshes.length > 0
+    ) {
       const hitTile = this.raycastHandTileAt(e.clientX, e.clientY);
       if (hitTile) {
-        this.dragTileState = {
-          pointerId: e.pointerId,
-          key: hitTile.key,
-          code: hitTile.code,
-          index: hitTile.index,
-          isDrawn: hitTile.isDrawn,
-          startX: e.clientX,
-          startY: e.clientY,
-          startedAt: now,
-          liftPx: 0,
-          dragging: false,
-        };
+        const entry = this.handTileMeshes.find((h) => h.mesh.userData.handKey === hitTile.key);
+        if (entry && entry.playable) {
+          this.dragTileState = {
+            pointerId: e.pointerId,
+            key: hitTile.key,
+            code: hitTile.code,
+            index: hitTile.index,
+            isDrawn: hitTile.isDrawn,
+            startX: e.clientX,
+            startY: e.clientY,
+            startedAt: now,
+            liftPx: 0,
+            dragging: false,
+            scrubbing: false,
+            thresholdCrossed: false,
+          };
+        }
       }
     }
   };
@@ -2256,39 +2357,47 @@ export class MahjongSceneController {
 
     // 1. 支持上滑/轻甩出牌：拖拽向上超过阈值直接顺滑打出
     if (drag && drag.dragging) {
-      const dy = drag.startY - e.clientY;
+      const { dyUp } = computeStageDragDelta(
+        drag.startX,
+        drag.startY,
+        e.clientX,
+        e.clientY,
+        this.stageRotated90,
+      );
       const elapsedMs = performance.now() - drag.startedAt;
-      if (this.canDiscardHandTileNow() && (dy >= 40 || (dy >= 24 && elapsedMs <= 240))) {
+      if (this.canDiscardHandTileNow() && (dyUp >= 40 || (dyUp >= 24 && elapsedMs <= 240))) {
         this.startLocalDiscard(drag.code, drag.key);
         this.callbacks.onDiscardHandTile(drag.code);
       } else {
         this.selectedHandKey = drag.key;
+        this.applySameTileHighlight(drag.code);
         this.callbacks.onSelectHandTile(drag.index, drag.code, drag.isDrawn);
       }
       this.renderer.domElement.style.cursor = 'default';
       return;
     }
 
+    // 横向划选松手后保持当前选中的牌，避免误出或误取消
+    if (drag && drag.scrubbing) {
+      this.selectedHandKey = drag.key;
+      this.applySameTileHighlight(drag.code);
+      this.callbacks.onSelectHandTile(drag.index, drag.code, drag.isDrawn);
+      return;
+    }
+
     const moveDist = Math.hypot(e.clientX - down.x, e.clientY - down.y);
-    const maxDragPx = e.pointerType === 'touch' ? 22 : 16;
+    const maxDragPx = e.pointerType === 'touch' ? 24 : 16;
     if (moveDist > maxDragPx) return;
 
     if (this.roomState.viewerRole === 'player' && this.handTileMeshes.length > 0) {
       const hitTile = this.raycastHandTileAt(e.clientX, e.clientY);
       if (hitTile) {
-        const mySeatPlayer = this.roomState.players[this.roomState.viewerSeat];
-        if (
-          this.roomState.turnPhase === 'haidi' ||
-          this.roomState.mySelfActions?.canHu ||
-          mySeatPlayer.gangRevealTiles?.length ||
-          mySeatPlayer.isKaiShaiLocked ||
-          mySeatPlayer.mustDiscardDrawnTile
-        ) {
+        const targetEntry = this.handTileMeshes.find((h) => h.mesh.userData.handKey === hitTile.key);
+        if (!targetEntry || !targetEntry.playable) {
           return;
         }
         // 若点击了刚摸起还在飞行的牌，立刻补全可见态以顺滑衔接选中或直接摸切
-        const targetEntry = this.handTileMeshes.find((h) => h.mesh.userData.handKey === hitTile.key);
-        if (targetEntry && !targetEntry.mesh.visible) {
+        if (!targetEntry.mesh.visible) {
           for (let i = this.flyingTiles.length - 1; i >= 0; i--) {
             if (this.flyingTiles[i].hiddenTargetMesh === targetEntry.mesh) {
               this.scene.remove(this.flyingTiles[i].mesh);
@@ -2300,14 +2409,15 @@ export class MahjongSceneController {
 
         if (
           this.selectedHandKey === hitTile.key &&
-          this.roomState.turnPhase === 'discard' &&
-          this.roomState.currentTurnSeat === this.roomState.viewerSeat
+          this.canDiscardHandTileNow()
         ) {
           this.startLocalDiscard(hitTile.code, hitTile.key);
           this.callbacks.onDiscardHandTile(hitTile.code);
         } else {
           this.selectedHandKey = hitTile.key;
+          this.applySameTileHighlight(hitTile.code);
           this.callbacks.onSelectHandTile(hitTile.index, hitTile.code, hitTile.isDrawn);
+          triggerHaptic('select');
         }
         return;
       }
@@ -2315,8 +2425,8 @@ export class MahjongSceneController {
 
     // 检查是否点击了 3D 猫咪发起互动
     const rect = this.renderer.domElement.getBoundingClientRect();
-    this._ndc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
-    this._ndc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+    const ndc = mapClientPointToNdc(e.clientX, e.clientY, rect, this.stageRotated90);
+    this._ndc.set(ndc.x, ndc.y);
     this._raycaster.setFromCamera(this._ndc, this.camera);
     const catProxies: THREE.Object3D[] = [];
     for (let i = 0; i < 4; i++) {
@@ -2339,11 +2449,13 @@ export class MahjongSceneController {
       }
     }
 
-    // 点击桌面空处自动取消已选中的手牌
+    // 点击桌面空处：自动取消选牌并通知 HUD 收起已展开的浮层
     if (this.selectedHandKey) {
       this.selectedHandKey = null;
+      this.clearSameTileHighlights();
       this.callbacks.onCancelSelection?.();
     }
+    this.callbacks.onEmptyTableClick?.();
   };
 
   private clampSpectatorPos(x: number, z: number): { x: number; z: number } {
@@ -2618,18 +2730,20 @@ export class MahjongSceneController {
 
     for (const h of this.handTileMeshes) {
       const key = h.mesh.userData.handKey as string;
-      const isDragged = this.dragTileState?.dragging && this.dragTileState.key === key;
+      const isDragged = Boolean(this.dragTileState?.dragging && this.dragTileState.key === key);
+      const isThresholdReady = Boolean(isDragged && this.dragTileState?.thresholdCrossed);
       const isSelected = this.selectedHandKey === key;
       const isHovered = this.hoveredHandKey === key && !isSelected;
-      const dragLift = isDragged ? 0.068 + (this.dragTileState!.liftPx / 110) * 0.11 : 0;
+      const dragLift = isDragged ? 0.068 + (this.dragTileState!.liftPx / 116) * 0.12 : 0;
       const lift = isDragged ? dragLift : isSelected ? 0.068 : isHovered ? 0.026 : 0;
-      const dragForward = isDragged ? (this.dragTileState!.liftPx / 110) * 0.08 : 0;
+      const dragForward = isDragged ? (this.dragTileState!.liftPx / 116) * 0.095 : 0;
       const targetY = h.baseY + lift;
       const targetZ = h.baseZ - dragForward;
+      const tileTilt = isThresholdReady ? targetTilt - 0.14 : targetTilt;
       h.mesh.position.x += (h.baseX - h.mesh.position.x) * dampK;
       h.mesh.position.y += (targetY - h.mesh.position.y) * dampK;
       h.mesh.position.z += (targetZ - h.mesh.position.z) * dampK;
-      h.mesh.rotation.x += (targetTilt - h.mesh.rotation.x) * dampK;
+      h.mesh.rotation.x += (tileTilt - h.mesh.rotation.x) * dampK;
       if (isSelected || isDragged) selectedPos = h.mesh.position;
     }
 
@@ -2639,6 +2753,8 @@ export class MahjongSceneController {
         this.isPortrait && selectedPos.z < 0.98
           ? Math.max(this.teahouse.tableTopY + 0.006, selectedPos.y - 0.1)
           : this.teahouse.tableTopY + 0.006;
+      const barScale = this.dragTileState?.thresholdCrossed ? 1.28 : 1.0;
+      this.selectedTileBar.scale.set(barScale, 1, barScale);
       this.selectedTileBar.position.set(selectedPos.x, barY, selectedPos.z + 0.02);
     } else {
       this.selectedTileBar.visible = false;

@@ -14,6 +14,11 @@ import {
   resolveSpecialReactionContext,
   type ActionStampTheme,
 } from '../shared/actionStamp';
+import {
+  computePublicRemainingCount,
+  copyTextWithFallback,
+  triggerHaptic,
+} from '../shared/playAssist';
 import { teahouseAudio } from '../engine/audio';
 import { CatAvatar } from './CatAvatar';
 import { MahjongTile } from './MahjongTile';
@@ -38,6 +43,8 @@ import type {
 } from '../shared/types';
 import {
   Activity,
+  Ban,
+  Bot,
   Camera,
   Volume2,
   VolumeX,
@@ -49,12 +56,15 @@ import {
   Eye,
   Copy,
   Check,
+  Maximize2,
+  Minimize2,
   Pause,
+  RefreshCw,
   Sliders,
   Lightbulb,
-  Sparkles,
   Hand,
   Lock,
+  WifiOff,
   X,
   LogOut,
 } from './icons';
@@ -97,6 +107,18 @@ interface GameHudProps {
   onParryFight: (fightId: string, counterBrawl: boolean) => void;
   onTriggerTaunt: (tauntId: TauntId, bubbleText: string | null) => void;
   onSelectSpectatorSeat: (seat: number) => void;
+  dismissPopoversSeq?: number;
+  skipChiPeng: boolean;
+  managedMode: boolean;
+  onToggleSkipChiPeng: () => void;
+  onToggleManagedMode: () => void;
+  isFullscreen?: boolean;
+  isTouchMobile?: boolean;
+  virtualLandscape?: boolean;
+  onToggleFullscreen?: () => void;
+  onToggleVirtualLandscape?: () => void;
+  connectionStatus?: { state: 'connected' | 'reconnecting' | 'reconnected'; attempt: number };
+  onManualReconnect?: () => void;
 }
 
 const FIGHT_MOVES: { id: FightMoveId; label: string; desc: string; seatOnly?: boolean }[] = [
@@ -429,8 +451,9 @@ const ActionToken: React.FC<{
   disabled?: boolean;
   disabledReason?: string;
   recommended?: boolean;
+  className?: string;
   children?: React.ReactNode;
-}> = ({ label, subLabel, tone, onClick, disabled, disabledReason, recommended, children }) => {
+}> = ({ label, subLabel, tone, onClick, disabled, disabledReason, recommended, className, children }) => {
   const s = TOKEN_STYLES[tone];
   const isHu = tone === 'hu';
   const isPass = tone === 'pass';
@@ -447,7 +470,11 @@ const ActionToken: React.FC<{
       type="button"
       disabled={disabled}
       title={disabled ? disabledReason : subLabel ? `${label} · ${subLabel}` : label}
-      onClick={onClick}
+      onClick={() => {
+        if (disabled) return;
+        triggerHaptic(isPass ? 'select' : 'action');
+        onClick();
+      }}
       className={`th-animate-callout group relative inline-flex items-center justify-center gap-2 sm:gap-2.5 rounded-xl border-2 transition-transform duration-100 active:scale-95 focus-visible:outline-amber-300 ${shellClass} ${
         disabled ? 'cursor-not-allowed opacity-70' : 'hover:-translate-y-0.5'
       } ${
@@ -456,11 +483,11 @@ const ActionToken: React.FC<{
           : ''
       } ${
         isHu
-          ? 'h-[66px] min-w-[116px] px-5 sm:min-w-[126px] sm:px-6 max-sm:h-[48px] max-sm:min-w-[86px] max-sm:px-3.5 [@media(max-height:520px)]:h-[42px] [@media(max-height:520px)]:min-w-[68px] [@media(max-height:520px)]:px-2.5'
+          ? 'h-[66px] min-w-[116px] px-5 sm:min-w-[126px] sm:px-6 max-sm:h-[48px] max-sm:min-w-[88px] max-sm:px-3.5 [@media(max-height:520px)]:h-[44px] [@media(max-height:520px)]:min-w-[74px] [@media(max-height:520px)]:px-3 group-data-[virtual-landscape=true]/stage:h-[44px] group-data-[virtual-landscape=true]/stage:min-w-[74px] group-data-[virtual-landscape=true]/stage:px-3'
           : isPass
-            ? 'h-[56px] min-w-[78px] px-4 sm:min-w-[84px] sm:px-4 max-sm:h-[44px] max-sm:min-w-[60px] max-sm:px-3 [@media(max-height:520px)]:h-[38px] [@media(max-height:520px)]:min-w-[50px] [@media(max-height:520px)]:px-2'
-            : 'h-[62px] min-w-[96px] px-4 sm:min-w-[108px] sm:px-5 max-sm:h-[46px] max-sm:min-w-[72px] max-sm:px-3 [@media(max-height:520px)]:h-[40px] [@media(max-height:520px)]:min-w-[60px] [@media(max-height:520px)]:px-2'
-      }`}
+            ? 'h-[56px] min-w-[78px] px-4 sm:min-w-[84px] sm:px-4 max-sm:h-[44px] max-sm:min-w-[62px] max-sm:px-3 [@media(max-height:520px)]:h-[40px] [@media(max-height:520px)]:min-w-[54px] [@media(max-height:520px)]:px-2.5 group-data-[virtual-landscape=true]/stage:h-[40px] group-data-[virtual-landscape=true]/stage:min-w-[54px] group-data-[virtual-landscape=true]/stage:px-2.5'
+            : 'h-[62px] min-w-[96px] px-4 sm:min-w-[108px] sm:px-5 max-sm:h-[46px] max-sm:min-w-[74px] max-sm:px-3 [@media(max-height:520px)]:h-[42px] [@media(max-height:520px)]:min-w-[64px] [@media(max-height:520px)]:px-2.5 group-data-[virtual-landscape=true]/stage:h-[42px] group-data-[virtual-landscape=true]/stage:min-w-[64px] group-data-[virtual-landscape=true]/stage:px-2.5'
+      } ${className ?? ''}`}
     >
       {recommended && !disabled && (
         <span className="pointer-events-none absolute -top-2.5 left-1/2 z-20 -translate-x-1/2 whitespace-nowrap rounded-full border border-[#a8ffe0] bg-gradient-to-b from-[#1e8760] to-[#0f4f37] px-1.5 py-[1px] text-[9px] font-black tracking-wide text-[#effff8] shadow-md">
@@ -656,6 +683,15 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
   onParryFight,
   onTriggerTaunt,
   onSelectSpectatorSeat,
+  dismissPopoversSeq = 0,
+  skipChiPeng,
+  managedMode,
+  onToggleSkipChiPeng,
+  onToggleManagedMode,
+  isFullscreen = false,
+  onToggleFullscreen,
+  connectionStatus,
+  onManualReconnect,
 }) => {
   const [discard, setDiscard] = useState<RoomStateSnapshot['lastDiscard']>(null);
   const [visibleAnimId, setVisibleAnimId] = useState<number | null>(null);
@@ -714,6 +750,15 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
   const [showTauntWheel, setShowTauntWheel] = useState(false);
   const [showTingPopover, setShowTingPopover] = useState(false);
   const [copiedRoom, setCopiedRoom] = useState(false);
+  const [copyFallbackText, setCopyFallbackText] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (dismissPopoversSeq <= 0) return;
+    setShowTauntWheel(false);
+    setShowTingPopover(false);
+    setTileRadar(null);
+    setCopyFallbackText(null);
+  }, [dismissPopoversSeq]);
 
   useEffect(() => {
     if (!showDiscardPreview || room.phase !== 'playing') setDiscard(null);
@@ -971,11 +1016,16 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
     return { text: '平胡', cls: 'text-[#ccb693]' };
   };
 
-  const handleCopyInvite = () => {
+  const handleCopyInvite = async () => {
     const url = `${window.location.origin}${window.location.pathname}?room=${room.roomCode}`;
-    navigator.clipboard?.writeText(url).catch(() => {});
-    setCopiedRoom(true);
-    setTimeout(() => setCopiedRoom(false), 1600);
+    const ok = await copyTextWithFallback(url);
+    if (ok) {
+      setCopyFallbackText(null);
+      setCopiedRoom(true);
+      window.setTimeout(() => setCopiedRoom(false), 1600);
+    } else {
+      setCopyFallbackText(url);
+    }
   };
 
   const seatAtLocal = (localOffset: number) =>
@@ -1023,10 +1073,10 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
         clockOffsetMs={serverClockOffsetMs}
       />
 
-      {/* ==================== 顶部极简悬浮条（按 16:9 视高比例自适配，兼顾 QHD / 21:9 / 390×844 竖屏） ==================== */}
-      <div className="pointer-events-none mx-auto flex w-full max-w-[177.78vh] items-start justify-between gap-2 px-3 pt-2 max-sm:gap-1 max-sm:px-2 max-sm:pt-1.5 [@media(max-height:520px)]:px-2 [@media(max-height:520px)]:pt-1">
+      {/* ==================== 顶部极简悬浮条（按 16:9 视高比例自适配，兼顾 QHD / 21:9 / 手机横竖屏与刘海安全区） ==================== */}
+      <div className="th-safe-top th-safe-x pointer-events-none mx-auto flex w-full max-w-[177.78vh] items-start justify-between gap-2 px-3 pt-2 max-sm:gap-1 max-sm:px-1.5 max-sm:pt-1.5 [@media(max-height:520px)]:px-2 [@media(max-height:520px)]:pt-1 group-data-[virtual-landscape=true]/stage:px-2 group-data-[virtual-landscape=true]/stage:pt-1">
         <div className="pointer-events-auto flex min-w-0 flex-wrap items-center gap-1.5 max-sm:gap-1">
-          <div className="th-pill flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs max-sm:gap-1 max-sm:px-2 max-sm:py-0.5 max-sm:text-[10px] [@media(max-height:520px)]:px-2 [@media(max-height:520px)]:py-0.5 [@media(max-height:520px)]:text-[10px]">
+          <div className="th-pill flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs max-sm:gap-1 max-sm:px-1.5 max-sm:py-0.5 max-sm:text-[10px] [@media(max-height:520px)]:px-2 [@media(max-height:520px)]:py-0.5 [@media(max-height:520px)]:text-[10px]">
             <span className="font-display font-bold text-[#f4e4c4] whitespace-nowrap">
               {Math.max(1, room.roundNumber)}/{room.settings.totalRounds ?? 4}局
             </span>
@@ -1038,9 +1088,9 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
             <span className="font-num hidden text-[#cbb697] whitespace-nowrap sm:inline">
               扎{room.settings.birdCount}鸟
             </span>
-            <span className="text-[#6f5840]">·</span>
+            <span className="hidden text-[#6f5840] sm:inline [@media(max-height:520px)]:inline group-data-[virtual-landscape=true]/stage:inline">·</span>
             <span
-              className={`font-semibold whitespace-nowrap ${
+              className={`hidden font-semibold whitespace-nowrap sm:inline [@media(max-height:520px)]:inline group-data-[virtual-landscape=true]/stage:inline ${
                 room.settings.kamoMode ? 'text-[#f09e7e]' : 'text-[#89d1a5]'
               }`}
             >
@@ -1062,9 +1112,9 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
           {!room.isSinglePlayer && !room.isWatchAIOnly && (
             <button
               type="button"
-              onClick={handleCopyInvite}
+              onClick={() => void handleCopyInvite()}
               title={`房间号 ${room.roomCode}（点击复制邀请链接）`}
-              className="th-pill inline-flex items-center gap-1 rounded-lg px-2 py-1 font-num text-xs text-[#f0d48f] hover:border-[#dfc070] whitespace-nowrap max-sm:px-1.5 max-sm:py-0.5 max-sm:text-[10px] [@media(max-height:520px)]:hidden"
+              className="th-pill inline-flex items-center gap-1 rounded-lg px-2 py-1 font-num text-xs text-[#f0d48f] hover:border-[#dfc070] whitespace-nowrap max-sm:min-h-[30px] max-sm:px-1.5 max-sm:py-0.5 max-sm:text-[10px] [@media(max-height:520px)]:hidden group-data-[virtual-landscape=true]/stage:hidden"
             >
               <span className="max-sm:hidden">房</span> {room.roomCode}
               {copiedRoom ? (
@@ -1082,10 +1132,10 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
             onClick={() => onSetCameraPreset(nextCameraPreset)}
             title={`切换为 ${nextCameraLabel}`}
             aria-label={`切换视角（当前：${activeCameraLabel}）`}
-            className="th-pill inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium text-[#efe0c4] hover:border-[#dfc070] whitespace-nowrap max-sm:px-1.5 max-sm:py-1 [@media(max-height:520px)]:px-2 [@media(max-height:520px)]:py-0.5 [@media(max-height:520px)]:text-[10px]"
+            className="th-pill inline-flex items-center justify-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium text-[#efe0c4] hover:border-[#dfc070] whitespace-nowrap max-sm:min-h-[30px] max-sm:min-w-[30px] max-sm:px-1.5 [@media(max-height:520px)]:px-2 [@media(max-height:520px)]:py-1 [@media(max-height:520px)]:text-[10px]"
           >
             <Camera className="h-3.5 w-3.5 text-[#dfc070]" />
-            <span className="max-sm:hidden [@media(max-height:520px)]:hidden">{activeCameraLabel}</span>
+            <span className="max-sm:hidden [@media(max-height:520px)]:hidden group-data-[virtual-landscape=true]/stage:hidden">{activeCameraLabel}</span>
           </button>
 
           {room.viewerRole === 'player' && (
@@ -1094,14 +1144,30 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
               onClick={onToggleTrainingMode}
               title="AI 训练模式：轮到行动时自动显示神经网络 AI 一选"
               aria-label={trainingMode ? '关闭 AI 训练模式' : '开启 AI 训练模式'}
-              className={`th-pill inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-bold transition-colors whitespace-nowrap max-sm:px-1.5 [@media(max-height:520px)]:px-1.5 [@media(max-height:520px)]:py-0.5 [@media(max-height:520px)]:text-[10px] ${
+              className={`th-pill inline-flex items-center justify-center gap-1 rounded-lg px-2 py-1 text-xs font-bold transition-colors whitespace-nowrap max-sm:min-h-[30px] max-sm:min-w-[30px] max-sm:px-1.5 [@media(max-height:520px)]:px-1.5 [@media(max-height:520px)]:py-1 [@media(max-height:520px)]:text-[10px] ${
                 trainingMode
                   ? 'border-[#6ad0a4]/75 bg-[#163f2e]/95 text-[#bff8de] shadow-[0_0_10px_rgba(92,208,158,0.28)]'
                   : 'text-[#dfd0b8] hover:border-[#dfc070]'
               }`}
             >
               <Lightbulb className="h-3.5 w-3.5" />
-              <span>训练</span>
+              <span className="max-sm:hidden [@media(max-height:520px)]:inline group-data-[virtual-landscape=true]/stage:inline">训练</span>
+            </button>
+          )}
+
+          {onToggleFullscreen && (
+            <button
+              type="button"
+              onClick={onToggleFullscreen}
+              title={isFullscreen ? '退出全屏' : '全屏隐藏地址栏'}
+              aria-label={isFullscreen ? '退出全屏' : '全屏隐藏地址栏'}
+              className={`th-pill inline-flex items-center justify-center rounded-lg p-1.5 transition-colors max-sm:min-h-[30px] max-sm:min-w-[30px] max-sm:p-1 [@media(max-height:520px)]:p-1.5 ${
+                isFullscreen
+                  ? 'border-[#e6c46d]/75 bg-[#332110]/92 text-[#ffe59e]'
+                  : 'text-[#dfd0b8] hover:border-[#dfc070]'
+              }`}
+            >
+              {isFullscreen ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
             </button>
           )}
 
@@ -1110,7 +1176,7 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
             onClick={onToggleFocusMode}
             title="专注模式：屏蔽打架格挡弹窗"
             aria-label={focusMode ? '关闭专注模式' : '开启专注模式'}
-            className={`th-pill rounded-lg p-1.5 transition-colors max-sm:p-1 [@media(max-height:520px)]:p-1 ${
+            className={`th-pill inline-flex items-center justify-center rounded-lg p-1.5 transition-colors max-sm:min-h-[30px] max-sm:min-w-[30px] max-sm:p-1 [@media(max-height:520px)]:p-1.5 ${
               focusMode
                 ? 'border-[#7ec4a8]/65 bg-[#1b3a2d]/90 text-[#b7f3da]'
                 : 'text-[#dfd0b8] hover:border-[#dfc070]'
@@ -1124,7 +1190,7 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
             onClick={onToggleMute}
             aria-label={muted ? '开启声音' : '静音'}
             title={muted ? '开启声音' : '静音'}
-            className="th-pill rounded-lg p-1.5 text-[#dfd0b8] hover:border-[#dfc070] max-sm:p-1 [@media(max-height:520px)]:p-1"
+            className="th-pill inline-flex items-center justify-center rounded-lg p-1.5 text-[#dfd0b8] hover:border-[#dfc070] max-sm:min-h-[30px] max-sm:min-w-[30px] max-sm:p-1 [@media(max-height:520px)]:p-1.5"
           >
             {muted ? <VolumeX className="h-3.5 w-3.5 text-[#eb786e]" /> : <Volume2 className="h-3.5 w-3.5" />}
           </button>
@@ -1134,7 +1200,7 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
             onClick={onOpenSettings}
             aria-label="游戏设置"
             title="游戏设置"
-            className="th-pill rounded-lg p-1.5 text-[#dfd0b8] hover:border-[#dfc070] max-sm:p-1 [@media(max-height:520px)]:p-1"
+            className="th-pill inline-flex items-center justify-center rounded-lg p-1.5 text-[#dfd0b8] hover:border-[#dfc070] max-sm:min-h-[30px] max-sm:min-w-[30px] max-sm:p-1 [@media(max-height:520px)]:p-1.5"
           >
             <Sliders className="h-3.5 w-3.5" />
           </button>
@@ -1144,7 +1210,7 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
             onClick={onOpenPause}
             aria-label="茶馆菜单"
             title="茶馆菜单与规则"
-            className="th-pill rounded-lg p-1.5 text-[#f2dfb9] hover:border-[#dfc070] max-sm:p-1 [@media(max-height:520px)]:p-1"
+            className="th-pill inline-flex items-center justify-center rounded-lg p-1.5 text-[#f2dfb9] hover:border-[#dfc070] max-sm:min-h-[30px] max-sm:min-w-[30px] max-sm:p-1 [@media(max-height:520px)]:p-1.5"
           >
             <Pause className="h-3.5 w-3.5" />
           </button>
@@ -1164,11 +1230,67 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
         </div>
       </div>
 
+      {/* 断线重连提示 / 移动端邀请链接降级复制条 */}
+      {(connectionStatus?.state === 'reconnecting' ||
+        connectionStatus?.state === 'reconnected' ||
+        copyFallbackText) && (
+        <div className="pointer-events-none fixed inset-x-3 top-[46px] z-30 flex flex-col items-center gap-1.5">
+          {connectionStatus?.state === 'reconnecting' && (
+            <div
+              role="status"
+              className="th-panel pointer-events-auto flex items-center gap-2 rounded-lg border-[#e6a44e]/85 bg-[#2e1a0d]/96 px-3 py-1.5 text-xs text-[#ffe3b0] shadow-xl"
+            >
+              <WifiOff className="h-3.5 w-3.5 shrink-0 text-[#f39b6d]" />
+              <span>连接中断，正在重连（第 {Math.max(1, connectionStatus.attempt)} 次）…</span>
+              {onManualReconnect && (
+                <button
+                  type="button"
+                  onClick={onManualReconnect}
+                  className="inline-flex items-center gap-1 rounded border border-[#e6c46d]/70 bg-[#462913] px-2 py-0.5 text-[11px] font-bold text-[#fff0c6] hover:bg-[#5c361a]"
+                >
+                  <RefreshCw className="h-3 w-3" />
+                  立即重连
+                </button>
+              )}
+            </div>
+          )}
+          {connectionStatus?.state === 'reconnected' && (
+            <div
+              role="status"
+              className="th-panel pointer-events-none flex items-center gap-1.5 rounded-lg border-[#6cd4a1]/80 bg-[#132c21]/95 px-3 py-1 text-xs font-semibold text-[#c5f9df] shadow-lg"
+            >
+              <Check className="h-3.5 w-3.5 text-[#72dfaa]" />
+              <span>已重新连接并同步最新牌局</span>
+            </div>
+          )}
+          {copyFallbackText && (
+            <div className="th-panel pointer-events-auto flex w-[min(calc(100vw-24px),380px)] items-center gap-2 rounded-lg border-[#dfc070]/75 bg-[#20130b]/96 px-3 py-1.5 text-xs">
+              <span className="shrink-0 text-[11px] text-[#cbb38e]">长按复制：</span>
+              <input
+                type="text"
+                readOnly
+                value={copyFallbackText}
+                onFocus={(e) => e.currentTarget.select()}
+                className="font-num min-w-0 flex-1 rounded border border-[#5a3d28] bg-[#120b07] px-2 py-0.5 text-xs text-[#ffe6a3] focus:outline-none"
+              />
+              <button
+                type="button"
+                onClick={() => setCopyFallbackText(null)}
+                aria-label="关闭复制条"
+                className="rounded p-0.5 text-[#bfa786] hover:text-white"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
       {/* ==================== 四方位稳健名牌（按 177.78vh 比例锁幅；手机竖屏上下错开绝不重叠） ==================== */}
       {room.phase === 'playing' && (
         <div className="pointer-events-none fixed inset-y-0 left-1/2 z-20 w-full max-w-[177.78vh] -translate-x-1/2">
-          {/* 对家名牌（手机竖屏退至 top-[42px] 让出顶部信息栏与菜单） */}
-          <div className="pointer-events-none absolute left-1/2 top-2 -translate-x-1/2 max-sm:top-[40px] [@media(max-height:520px)]:top-1">
+          {/* 对家名牌（手机竖屏退至 top-[42px] 让出顶部信息栏与菜单；虚拟横屏保持 top-1） */}
+          <div className="pointer-events-none absolute left-1/2 top-2 -translate-x-1/2 max-sm:top-[40px] [@media(max-height:520px)]:top-1 group-data-[virtual-landscape=true]/stage:top-1">
             <SeatNameplate
               player={topSeatPlayer}
               isDealer={room.dealerSeat === topSeatPlayer.seatIndex}
@@ -1191,8 +1313,8 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
             />
           </div>
 
-          {/* 上家名牌（手机竖屏上提至 19% 紧凑徽章，留出中央牌桌与猫咪视野） */}
-          <div className="pointer-events-none absolute left-3 top-[38%] -translate-y-1/2 max-sm:left-1.5 max-sm:top-[19%] [@media(max-height:520px)]:left-1.5 [@media(max-height:520px)]:top-[44%]">
+          {/* 上家名牌（手机竖屏上提至 19% 紧凑徽章；横屏与虚拟横屏居左侧 44%） */}
+          <div className="pointer-events-none absolute left-3 top-[38%] -translate-y-1/2 max-sm:left-1.5 max-sm:top-[19%] [@media(max-height:520px)]:left-1.5 [@media(max-height:520px)]:top-[44%] group-data-[virtual-landscape=true]/stage:left-1.5 group-data-[virtual-landscape=true]/stage:top-[44%]">
             <SeatNameplate
               player={leftSeatPlayer}
               isDealer={room.dealerSeat === leftSeatPlayer.seatIndex}
@@ -1215,7 +1337,7 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
           </div>
 
           {/* 下家名牌 */}
-          <div className="pointer-events-none absolute right-3 top-[38%] -translate-y-1/2 max-sm:right-1.5 max-sm:top-[19%] [@media(max-height:520px)]:right-1.5 [@media(max-height:520px)]:top-[44%]">
+          <div className="pointer-events-none absolute right-3 top-[38%] -translate-y-1/2 max-sm:right-1.5 max-sm:top-[19%] [@media(max-height:520px)]:right-1.5 [@media(max-height:520px)]:top-[44%] group-data-[virtual-landscape=true]/stage:right-1.5 group-data-[virtual-landscape=true]/stage:top-[44%]">
             <SeatNameplate
               player={rightSeatPlayer}
               isDealer={room.dealerSeat === rightSeatPlayer.seatIndex}
@@ -1699,15 +1821,15 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
               ? { bottom: `${handActionBottomPx}px` }
               : undefined
           }
-          className={`pointer-events-none fixed inset-x-3 z-[25] flex flex-col items-center gap-2 sm:inset-x-8 md:inset-x-[120px] [@media(max-height:520px)]:inset-x-10 [@media(max-height:520px)]:gap-1 ${
+          className={`pointer-events-none fixed inset-x-3 z-[25] flex flex-col items-center gap-2 sm:inset-x-8 md:inset-x-[120px] [@media(max-height:520px)]:inset-x-10 [@media(max-height:520px)]:gap-1 group-data-[virtual-landscape=true]/stage:inset-x-10 group-data-[virtual-landscape=true]/stage:gap-1 ${
             handActionBottomPx === null
-              ? 'bottom-[33%] max-sm:bottom-[45%] [@media(max-height:520px)]:bottom-[33%]'
+              ? 'bottom-[33%] max-sm:bottom-[45%] [@media(max-height:520px)]:bottom-[33%] group-data-[virtual-landscape=true]/stage:bottom-[33%]'
               : ''
           }`}
         >
           {/* 三家读牌雷达浮层（100% 无透视公开视角多世界推演：听牌率、牌型倾向与高危听口） */}
           {activeTileRadar && (
-            <div className="pointer-events-auto mb-1 w-[min(calc(100vw-24px),410px)] rounded-xl border border-[#63b3ed]/75 bg-[#0c1b29]/95 px-3 py-2 shadow-[0_8px_24px_rgba(0,0,0,0.58)] backdrop-blur-sm">
+            <div className="pointer-events-auto mb-1 w-[min(calc(100vw-24px),410px)] rounded-xl border border-[#63b3ed]/75 bg-[#0c1b29]/97 px-3 py-2 shadow-[0_8px_24px_rgba(0,0,0,0.58)]">
               <div className="mb-1.5 flex items-center justify-between gap-2 text-[11px]">
                 <div className="flex items-center gap-1.5">
                   <span className="rounded bg-[#1a4b78] px-1.5 py-0.5 text-[10px] font-black text-[#e0f2ff]">
@@ -1793,7 +1915,7 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
 
           {/* 神经网络 AI 一选浮层（展示 Top-3 动作偏好与预期净分） */}
           {(activeNNAdvice || nnAdviceError) && (
-            <div className="pointer-events-auto mb-1 w-[min(calc(100vw-24px),392px)] rounded-xl border border-[#5ed8a5]/75 bg-[#0f241b]/94 px-3 py-2 shadow-[0_8px_24px_rgba(0,0,0,0.55)] backdrop-blur-sm">
+            <div className="pointer-events-auto mb-1 w-[min(calc(100vw-24px),392px)] rounded-xl border border-[#5ed8a5]/75 bg-[#0f241b]/97 px-3 py-2 shadow-[0_8px_24px_rgba(0,0,0,0.55)]">
               {nnAdviceError ? (
                 <div className="flex items-center justify-between gap-2 text-[11px] text-[#ffb8ae]">
                   <span>{nnAdviceError}</span>
@@ -2012,6 +2134,7 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
                     label="过"
                     subLabel={hasKaiShaiReveal ? '过胡后锁听' : '放弃胡牌'}
                     tone="pass"
+                    className="ml-1.5"
                     recommended={nnTop1?.actionType === 'pass'}
                     onClick={() => onSelfAction('pass')}
                   />
@@ -2210,6 +2333,7 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
                 <ActionToken
                   label="过"
                   tone="pass"
+                  className={room.myReaction.canHu ? 'ml-1.5' : undefined}
                   recommended={nnTop1?.actionType === 'pass'}
                   onClick={() => onReact('pass')}
                 />
@@ -2226,7 +2350,7 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
       )}
 
       {/* ==================== 底部左右极简角标 / 观战控台 ==================== */}
-      <div className="pointer-events-none mx-auto flex w-full max-w-[177.78vh] items-end justify-between gap-2 px-3 pb-2 [@media(max-height:520px)]:px-1.5 [@media(max-height:520px)]:pb-1">
+      <div className="th-safe-bottom th-safe-x pointer-events-none mx-auto flex w-full max-w-[177.78vh] items-end justify-between gap-2 px-3 pb-2 [@media(max-height:520px)]:px-1.5 [@media(max-height:520px)]:pb-1 group-data-[virtual-landscape=true]/stage:px-1.5 group-data-[virtual-landscape=true]/stage:pb-1">
         {room.viewerRole === 'player' && myPlayer && room.phase === 'playing' && (
           <>
             <SeatNameplate
@@ -2242,7 +2366,48 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
               compact
             />
 
-            <div className="pointer-events-auto relative flex items-center gap-1.5">
+            <div className="pointer-events-auto relative flex items-center gap-1.5 max-sm:gap-1">
+              {/* 托管运行状态条：点击任意手牌或取消按钮立即接管 */}
+              {managedMode && !showTingPopover && !showTauntWheel && (
+                <div className="th-panel th-animate-callout pointer-events-auto absolute bottom-full right-0 z-30 mb-2 flex items-center gap-2 rounded-lg border-[#e0b860]/80 bg-[#2a190d]/96 px-2.5 py-1.5 text-[11px] text-[#ffe8b3] shadow-xl whitespace-nowrap">
+                  <Bot className="h-3.5 w-3.5 shrink-0 text-[#f2cd72]" />
+                  <span>托管中 · 触碰任意手牌即接管</span>
+                  <button
+                    type="button"
+                    onClick={onToggleManagedMode}
+                    className="rounded border border-[#e0b860]/70 bg-[#462913] px-2 py-0.5 text-[10px] font-bold text-[#fff2d2] hover:bg-[#5e371a]"
+                  >
+                    取消
+                  </button>
+                </div>
+              )}
+
+              {/* 悬停或选中任意手牌（含对手回合预选）时显示公开余张预览，不遮挡手牌 */}
+              {!managedMode &&
+                !showTingPopover &&
+                !showTauntWheel &&
+                !activeDiscardOption &&
+                focusedTileCode !== null && (
+                  <div className="th-panel th-animate-callout pointer-events-none absolute bottom-full right-0 z-30 mb-2 flex items-center gap-2 rounded-xl border-[#d8b768]/65 px-2.5 py-1.5 shadow-xl whitespace-nowrap">
+                    <MahjongTile code={focusedTileCode} size="xs" backStyle={tileBackStyle} />
+                    <div className="leading-tight">
+                      <div className="flex items-center gap-1.5 text-xs font-bold text-[#fff1d4]">
+                        <span>{tileLabel(focusedTileCode)}</span>
+                        <span className="font-num rounded bg-[#f0cf7b]/15 px-1.5 py-[1px] text-[10px] font-bold text-[#f4d78b]">
+                          公开余 {computePublicRemainingCount(room, focusedTileCode)} 张
+                        </span>
+                      </div>
+                      <div className="mt-0.5 text-[10px] text-[#bfa888]">
+                        {isMyDiscardTurn && selectedHandKey
+                          ? '再点或上滑出牌'
+                          : isMyDiscardTurn
+                            ? '轻点选中 · 同牌已高亮'
+                            : '预选预览 · 同牌已高亮'}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
               {/* 悬停或选中「可听」手牌时的即时听口预览卡片（灯泡面板关闭时自动展示） */}
               {!showTingPopover && !showTauntWheel && activeDiscardOption && (
                 <div className="th-panel th-animate-callout pointer-events-none absolute bottom-full right-0 z-30 mb-2 w-[min(calc(100vw-24px),380px)] rounded-xl border-[#e5c16a]/80 px-3 py-2 shadow-2xl">
@@ -2464,25 +2629,56 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
                         code = myPlayer.hand![Number(selectedHandKey.slice(2))] ?? null;
                       }
                       if (code !== null) {
+                        triggerHaptic('action');
                         onSelectHandKey(null);
                         onDiscardTile(code);
                       }
                     }}
-                    className="th-btn-primary rounded-lg px-3.5 py-1.5 text-xs font-bold shadow-xl whitespace-nowrap"
+                    className="th-btn-primary min-h-[36px] rounded-lg px-3.5 py-1.5 text-xs font-bold shadow-xl whitespace-nowrap"
                   >
                     出牌
                   </button>
                 )}
               <button
                 type="button"
+                onClick={onToggleSkipChiPeng}
+                aria-pressed={skipChiPeng}
+                title="免吃碰：自动跳过吃牌与碰牌，胡牌与开杠仍保留手动确认（本局有效）"
+                className={`th-pill inline-flex min-h-[34px] items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap [@media(max-height:520px)]:px-1.5 [@media(max-height:520px)]:py-1 [@media(max-height:520px)]:text-[10px] ${
+                  skipChiPeng
+                    ? 'border-[#7ec4a8]/80 bg-[#183b2e]/95 text-[#bef5dc]'
+                    : 'text-[#dfd0b8] hover:border-[#dfc070]'
+                }`}
+              >
+                <Ban className="h-3.5 w-3.5 shrink-0" />
+                <span>免吃碰</span>
+              </button>
+              <button
+                type="button"
+                onClick={onToggleManagedMode}
+                aria-pressed={managedMode}
+                title="托管：自动摸打且遇胡必胡，点击任意手牌立即取消"
+                className={`th-pill inline-flex min-h-[34px] items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap [@media(max-height:520px)]:px-1.5 [@media(max-height:520px)]:py-1 [@media(max-height:520px)]:text-[10px] ${
+                  managedMode
+                    ? 'border-[#e6c46d]/85 bg-[#462a11]/95 text-[#ffe6a3]'
+                    : 'text-[#dfd0b8] hover:border-[#dfc070]'
+                }`}
+              >
+                <Bot className="h-3.5 w-3.5 shrink-0" />
+                <span>托管</span>
+              </button>
+              <button
+                type="button"
                 onClick={() => {
                   setShowTingPopover(false);
                   setShowTauntWheel((v) => !v);
                 }}
-                className="th-pill inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-[#f3dfb6] hover:border-[#dfc070] whitespace-nowrap [@media(max-height:520px)]:px-2 [@media(max-height:520px)]:py-1 [@media(max-height:520px)]:text-[10px]"
+                aria-label="茶馆长沙话"
+                title="茶馆长沙话"
+                className="th-pill inline-flex min-h-[34px] items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-[#f3dfb6] hover:border-[#dfc070] whitespace-nowrap [@media(max-height:520px)]:px-2 [@media(max-height:520px)]:py-1 [@media(max-height:520px)]:text-[10px]"
               >
                 <Smile className="h-3.5 w-3.5 text-[#dfc070]" />
-                <span className="[@media(max-height:520px)]:hidden">长沙话</span>
+                <span className="max-sm:hidden [@media(max-height:520px)]:hidden group-data-[virtual-landscape=true]/stage:hidden">长沙话</span>
               </button>
             </div>
           </>

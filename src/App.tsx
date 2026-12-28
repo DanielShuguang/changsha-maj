@@ -21,7 +21,14 @@ import { CatAvatar } from './components/CatAvatar';
 import { RoomLobbyModal } from './components/RoomLobbyModal';
 import { GameHud } from './components/GameHud';
 import { PerfOverlay } from './components/PerfOverlay';
+import { PWAInstallButton } from './components/PWAInstallButton';
 import { SettlementModal } from './components/SettlementModal';
+import { useMobileFullscreenLandscape } from './hooks/useMobileFullscreenLandscape';
+import {
+  computeReconnectDelayMs,
+  decideManagedAction,
+  shouldAutoPassReaction,
+} from './shared/playAssist';
 
 const CatWorkshopModal = React.lazy(() =>
   import('./components/CatWorkshopModal').then((m) => ({ default: m.CatWorkshopModal })),
@@ -76,6 +83,8 @@ import {
   Sliders,
   ScrollText,
   Shield,
+  Maximize2,
+  Minimize2,
   X,
 } from './components/icons';
 
@@ -161,7 +170,22 @@ export default function App() {
   const [selectedHandKey, setSelectedHandKey] = useState<string | null>(null);
   const [hoveredHandKey, setHoveredHandKey] = useState<string | null>(null);
   const [focusMode, setFocusMode] = useState(false);
+  const [skipChiPeng, setSkipChiPeng] = useState(false);
+  const [managedMode, setManagedMode] = useState(false);
+  const [dismissPopoversSeq, setDismissPopoversSeq] = useState(0);
   const [serverClockOffsetMs, setServerClockOffsetMs] = useState(0);
+  const [connectionStatus, setConnectionStatus] = useState<{
+    state: 'connected' | 'reconnecting' | 'reconnected';
+    attempt: number;
+  }>({ state: 'connected', attempt: 0 });
+  const {
+    isTouchMobile,
+    isFullscreen,
+    virtualLandscape,
+    enterImmersiveLandscape,
+    toggleFullscreen,
+    toggleVirtualLandscape,
+  } = useMobileFullscreenLandscape();
 
   // 弹窗状态
   const [showWorkshop, setShowWorkshop] = useState(false);
@@ -194,6 +218,10 @@ export default function App() {
   useEffect(() => {
     sceneRef.current?.setSelectedHandKey(selectedHandKey);
   }, [selectedHandKey]);
+
+  useEffect(() => {
+    sceneRef.current?.setStageRotated90(virtualLandscape);
+  }, [virtualLandscape]);
 
   const handleTingMarkersChange = useCallback((active: boolean) => {
     sceneRef.current?.setTingMarkersVisible(active);
@@ -305,13 +333,19 @@ export default function App() {
     if (!canvasMountRef.current) return;
     const ctrl = new MahjongSceneController(canvasMountRef.current, {
       onSelectHandTile: (index, _code, isDrawn) => {
+        setManagedMode(false);
         const key = isDrawn ? 'drawn' : `h:${index}`;
         setSelectedHandKey(key);
       },
       onCancelSelection: () => {
         setSelectedHandKey(null);
       },
+      onEmptyTableClick: () => {
+        setFightTarget(null);
+        setDismissPopoversSeq((n) => n + 1);
+      },
       onDiscardHandTile: (code) => {
+        setManagedMode(false);
         setSelectedHandKey(null);
         sendWs({ type: 'game:discard', tile: code });
       },
@@ -410,6 +444,7 @@ export default function App() {
 
   const handleDiscardTile = useCallback(
     (code: TileCode) => {
+      setManagedMode(false);
       sceneRef.current?.startLocalDiscard(code, selectedKeyRef.current);
       setSelectedHandKey(null);
       sendWs({ type: 'game:discard', tile: code });
@@ -430,12 +465,18 @@ export default function App() {
 
   const wsPingRef = useRef<number | null>(null);
   const wsReconnectRef = useRef<number | null>(null);
+  const reconnectAttemptRef = useRef(0);
+  const reconnectedBannerTimerRef = useRef<number | null>(null);
   const activeSessionRef = useRef<{ roomCode: string; asSpectator: boolean } | null>(null);
 
   const connectAndJoinRoom = useCallback(
-    (roomCode: string, asSpectator = false) => {
+    (roomCode: string, asSpectator = false, isReconnect = false) => {
       setLobbyError(null);
       activeSessionRef.current = { roomCode, asSpectator };
+      if (!isReconnect) {
+        reconnectAttemptRef.current = 0;
+        setConnectionStatus({ state: 'connected', attempt: 0 });
+      }
       if (wsReconnectRef.current) {
         clearTimeout(wsReconnectRef.current);
         wsReconnectRef.current = null;
@@ -457,6 +498,21 @@ export default function App() {
 
       ws.onopen = () => {
         if (wsRef.current !== ws) return;
+        const wasReconnecting = reconnectAttemptRef.current > 0;
+        reconnectAttemptRef.current = 0;
+        if (reconnectedBannerTimerRef.current) {
+          clearTimeout(reconnectedBannerTimerRef.current);
+          reconnectedBannerTimerRef.current = null;
+        }
+        if (wasReconnecting) {
+          setConnectionStatus({ state: 'reconnected', attempt: 0 });
+          reconnectedBannerTimerRef.current = window.setTimeout(() => {
+            setConnectionStatus({ state: 'connected', attempt: 0 });
+          }, 2200);
+        } else {
+          setConnectionStatus({ state: 'connected', attempt: 0 });
+        }
+
         const token = getAuthToken();
         if (token) ws.send(JSON.stringify({ type: 'auth', token }));
         ws.send(
@@ -484,16 +540,21 @@ export default function App() {
         wsRef.current = null;
         if (ev.code === 4001) {
           activeSessionRef.current = null;
+          setConnectionStatus({ state: 'connected', attempt: 0 });
           setLobbyError('账号已在其他窗口接管，当前连接已断开');
           return;
         }
         const sess = activeSessionRef.current;
         if (sess) {
+          const attemptIdx = reconnectAttemptRef.current;
+          reconnectAttemptRef.current = attemptIdx + 1;
+          setConnectionStatus({ state: 'reconnecting', attempt: attemptIdx + 1 });
+          const delayMs = computeReconnectDelayMs(attemptIdx);
           wsReconnectRef.current = window.setTimeout(() => {
             if (activeSessionRef.current?.roomCode === sess.roomCode) {
-              connectAndJoinRoom(sess.roomCode, sess.asSpectator);
+              connectAndJoinRoom(sess.roomCode, sess.asSpectator, true);
             }
-          }, 1200);
+          }, delayMs);
         }
       };
 
@@ -601,18 +662,78 @@ export default function App() {
     [],
   );
 
+  const handleManualReconnect = useCallback(() => {
+    const sess = activeSessionRef.current;
+    if (!sess) return;
+    connectAndJoinRoom(sess.roomCode, sess.asSpectator, true);
+  }, [connectAndJoinRoom]);
+
+  // 单局结束或换房时自动复位「免吃碰」与「托管」，防止误带入下一局
+  useEffect(() => {
+    setSkipChiPeng(false);
+    setManagedMode(false);
+  }, [roomState?.roomCode, roomState?.roundNumber, roomState?.phase]);
+
+  // 「免吃碰」仅自动过吃/碰，胡、杠、开骰始终保留手动确认
+  useEffect(() => {
+    if (managedMode || !roomState || roomState.phase !== 'playing') return;
+    if (!shouldAutoPassReaction(roomState.myReaction, skipChiPeng)) return;
+    const timer = window.setTimeout(() => {
+      sendWs({ type: 'game:react', action: 'pass' });
+    }, 260);
+    return () => clearTimeout(timer);
+  }, [managedMode, skipChiPeng, roomState, sendWs]);
+
+  // 「托管」自动摸打、遇胡必胡，且点击任意手牌即刻取消
+  useEffect(() => {
+    if (!managedMode || !roomState || roomState.phase !== 'playing') return;
+    const decision = decideManagedAction(roomState);
+    if (!decision) return;
+    const timer = window.setTimeout(() => {
+      if (decision.type === 'discard') {
+        sceneRef.current?.startLocalDiscard(decision.tile, null);
+        setSelectedHandKey(null);
+        sendWs({ type: 'game:discard', tile: decision.tile });
+      } else if (decision.type === 'self_action') {
+        sendWs({ type: 'game:self_action', action: decision.action, tile: decision.tile });
+      } else {
+        sendWs({ type: 'game:react', action: decision.action });
+      }
+    }, 340);
+    return () => clearTimeout(timer);
+  }, [managedMode, roomState, sendWs]);
+
   useEffect(() => {
     const onVisibilityChange = () => {
       if (document.visibilityState === 'visible' && activeSessionRef.current) {
         const ws = wsRef.current;
         if (ws && ws.readyState === WebSocket.OPEN) {
           ws.send(JSON.stringify({ type: 'room:sync' }));
+        } else {
+          connectAndJoinRoom(
+            activeSessionRef.current.roomCode,
+            activeSessionRef.current.asSpectator,
+            true,
+          );
         }
       }
     };
+    const onOnline = () => {
+      if (activeSessionRef.current && (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN)) {
+        connectAndJoinRoom(
+          activeSessionRef.current.roomCode,
+          activeSessionRef.current.asSpectator,
+          true,
+        );
+      }
+    };
     document.addEventListener('visibilitychange', onVisibilityChange);
-    return () => document.removeEventListener('visibilitychange', onVisibilityChange);
-  }, []);
+    window.addEventListener('online', onOnline);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('online', onOnline);
+    };
+  }, [connectAndJoinRoom]);
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -848,6 +969,7 @@ export default function App() {
 
   const handleStartSinglePlayer = async () => {
     if (joining) return;
+    if (isTouchMobile && !isFullscreen) void enterImmersiveLandscape();
     setJoining('solo');
     setLobbyError(null);
     teahouseAudio.playDiceShuffle();
@@ -871,6 +993,7 @@ export default function App() {
 
   const handleStartWatchAIMatch = async () => {
     if (joining) return;
+    if (isTouchMobile && !isFullscreen) void enterImmersiveLandscape();
     setJoining('watch');
     setLobbyError(null);
     updateSettings({ cameraPreset: 'spectator_follow' });
@@ -896,6 +1019,7 @@ export default function App() {
 
   const handleCreateMultiplayerRoom = async () => {
     if (joining) return;
+    if (isTouchMobile && !isFullscreen) void enterImmersiveLandscape();
     setJoining('friends');
     setLobbyError(null);
     try {
@@ -924,6 +1048,7 @@ export default function App() {
       setLobbyError('请输入 6 位房间号');
       return;
     }
+    if (isTouchMobile && !isFullscreen) void enterImmersiveLandscape();
     setLobbyError(null);
     try {
       setJoining(asSpectator ? 'peek' : 'sit');
@@ -960,12 +1085,16 @@ export default function App() {
       oldWs.close();
     }
     inFlightRef.current = null;
+    reconnectAttemptRef.current = 0;
+    setConnectionStatus({ state: 'connected', attempt: 0 });
     voiceManager.stop();
     setRoomState(null);
     setShowPauseModal(false);
     setFightTarget(null);
     setIncomingFight(null);
     setSelectedHandKey(null);
+    setSkipChiPeng(false);
+    setManagedMode(false);
     sceneRef.current?.setMode('title');
     api
       .getMe()
@@ -1014,7 +1143,14 @@ export default function App() {
   const isInTitle = !roomState;
 
   return (
-    <div className="relative h-dvh w-screen overflow-hidden bg-[#140d09] text-[#f6efe2]">
+    <div
+      data-virtual-landscape={virtualLandscape ? 'true' : undefined}
+      className={
+        virtualLandscape
+          ? 'th-stage-rotated-landscape group/stage bg-[#140d09] text-[#f6efe2]'
+          : 'relative h-dvh w-screen overflow-hidden group/stage bg-[#140d09] text-[#f6efe2]'
+      }
+    >
       {/* 全屏 3D 岳麓茶馆实时场景 */}
       <div ref={canvasMountRef} data-testid="teahouse-canvas" className="fixed inset-0 z-0 h-full w-full" />
 
@@ -1158,6 +1294,22 @@ export default function App() {
 
             {/* 右上极简图标栏（次要功能收纳于设置与图标） */}
             <div className="pointer-events-auto flex shrink-0 items-center gap-1.5 max-sm:grid max-sm:grid-cols-2">
+              <PWAInstallButton compact />
+              {isTouchMobile && (
+                <button
+                  type="button"
+                  onClick={toggleFullscreen}
+                  aria-label={isFullscreen ? '退出全屏' : '全屏隐藏地址栏'}
+                  title={isFullscreen ? '退出全屏' : '全屏隐藏地址栏'}
+                  className="th-pill rounded-lg p-2 text-[#e8d4b4] hover:border-[#dfc070]"
+                >
+                  {isFullscreen ? (
+                    <Minimize2 className="h-4 w-4 text-[#ffe39a]" />
+                  ) : (
+                    <Maximize2 className="h-4 w-4 text-[#dfc070]" />
+                  )}
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setShowSettingsModal(true)}
@@ -1554,6 +1706,18 @@ export default function App() {
             sendWs({ type: 'taunt:trigger', tauntId, bubbleText })
           }
           onSelectSpectatorSeat={(seat) => sendWs({ type: 'spectator:seat', seat })}
+          dismissPopoversSeq={dismissPopoversSeq}
+          skipChiPeng={skipChiPeng}
+          managedMode={managedMode}
+          onToggleSkipChiPeng={() => setSkipChiPeng((v) => !v)}
+          onToggleManagedMode={() => setManagedMode((v) => !v)}
+          isFullscreen={isFullscreen}
+          isTouchMobile={isTouchMobile}
+          virtualLandscape={virtualLandscape}
+          onToggleFullscreen={toggleFullscreen}
+          onToggleVirtualLandscape={toggleVirtualLandscape}
+          connectionStatus={connectionStatus}
+          onManualReconnect={handleManualReconnect}
         />
       )}
 

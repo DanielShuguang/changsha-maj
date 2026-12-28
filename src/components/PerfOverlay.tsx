@@ -55,7 +55,7 @@ export const PerfOverlay: React.FC<PerfOverlayProps> = ({
           type="button"
           onClick={() => setExpanded(true)}
           title="展开性能监控浮层"
-          className="flex items-center gap-1.5 rounded-lg border border-[#c9a45c]/45 bg-[#140c08]/90 px-2.5 py-1 font-mono text-[11px] text-[#f3e3c3] shadow-lg backdrop-blur-sm transition-colors hover:border-[#e6c46d]"
+          className="flex items-center gap-1.5 rounded-lg border border-[#c9a45c]/45 bg-[#140c08]/95 px-2.5 py-1 font-mono text-[11px] text-[#f3e3c3] shadow-lg transition-colors hover:border-[#e6c46d]"
         >
           <Activity className="h-3 w-3 text-[#dfc070]" />
           <span className={`rounded border px-1 py-0.2 text-[10px] font-bold ${backendBadgeClass}`}>
@@ -70,7 +70,7 @@ export const PerfOverlay: React.FC<PerfOverlayProps> = ({
 
   return (
     <div className={`pointer-events-auto fixed z-40 w-[224px] select-none ${positionClass}`}>
-      <div className="rounded-lg border border-[#c9a45c]/45 bg-[#140c08]/92 p-2.5 font-mono text-[11px] text-[#ebdab9] shadow-2xl backdrop-blur-sm">
+      <div className="rounded-lg border border-[#c9a45c]/45 bg-[#140c08]/96 p-2.5 font-mono text-[11px] text-[#ebdab9] shadow-2xl">
         <div className="mb-1.5 flex items-center justify-between gap-1.5 border-b border-[#3e2a1b] pb-1.5">
           <div className="flex items-center gap-1.5">
             <Activity className="h-3.5 w-3.5 text-[#dfc070]" />

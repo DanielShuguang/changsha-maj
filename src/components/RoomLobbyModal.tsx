@@ -18,7 +18,8 @@ import type {
   RoomStateSnapshot,
   SeatAIDifficulties,
 } from '../shared/types';
-import { Copy, Check, Eye, Play, Users, LogOut, Sparkles } from './icons';
+import { copyTextWithFallback } from '../shared/playAssist';
+import { Copy, Check, Eye, Play, Users, LogOut, Sparkles, X } from './icons';
 
 interface RoomLobbyModalProps {
   room: RoomStateSnapshot;
@@ -45,6 +46,7 @@ export const RoomLobbyModal: React.FC<RoomLobbyModalProps> = ({
   onThrowPaper,
 }) => {
   const [copiedMode, setCopiedMode] = useState<'code' | 'link' | null>(null);
+  const [fallbackCopyText, setFallbackCopyText] = useState<string | null>(null);
   // 收起后露出牌桌，可直接点猫丢纸团、看它们对峙
   const [collapsed, setCollapsed] = useState(false);
   const mySeat = room.players.find((p) => p.userId === myUserId)?.seatIndex;
@@ -78,11 +80,16 @@ export const RoomLobbyModal: React.FC<RoomLobbyModalProps> = ({
 
   const inviteUrl = `${window.location.origin}${window.location.pathname}?room=${room.roomCode}`;
 
-  const handleCopy = (mode: 'code' | 'link') => {
+  const handleCopy = async (mode: 'code' | 'link') => {
     const text = mode === 'code' ? room.roomCode : inviteUrl;
-    navigator.clipboard?.writeText(text).catch(() => {});
-    setCopiedMode(mode);
-    setTimeout(() => setCopiedMode(null), 1800);
+    const ok = await copyTextWithFallback(text);
+    if (ok) {
+      setFallbackCopyText(null);
+      setCopiedMode(mode);
+      window.setTimeout(() => setCopiedMode(null), 1800);
+    } else {
+      setFallbackCopyText(text);
+    }
   };
 
   if (collapsed) {
@@ -159,6 +166,27 @@ export const RoomLobbyModal: React.FC<RoomLobbyModalProps> = ({
             </button>
           </div>
         </div>
+
+        {fallbackCopyText && (
+          <div className="mb-3 flex items-center gap-2 rounded-lg border border-[#d6b262]/65 bg-[#23150d] px-3 py-2 text-xs text-[#f6dfa6]">
+            <span className="shrink-0 text-[11px] text-[#cbb38e]">请长按复制：</span>
+            <input
+              type="text"
+              readOnly
+              value={fallbackCopyText}
+              onFocus={(e) => e.currentTarget.select()}
+              className="font-num min-w-0 flex-1 rounded border border-[#5a3d28] bg-[#140c08] px-2 py-1 text-xs text-[#ffe7a6] focus:outline-none"
+            />
+            <button
+              type="button"
+              onClick={() => setFallbackCopyText(null)}
+              aria-label="关闭复制条"
+              className="rounded p-1 text-[#bfa786] hover:text-white"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
 
         {/* 统一对齐的玩法规则选项区 */}
         <div className="mb-4 grid grid-cols-1 gap-3 rounded-lg border border-[#442e1e] bg-[#140c08] p-3.5 sm:grid-cols-2 lg:grid-cols-4">
@@ -303,12 +331,17 @@ export const RoomLobbyModal: React.FC<RoomLobbyModalProps> = ({
                     <span className="font-display font-bold text-[#dfc070]">
                       {WIND_LABELS[p.seatIndex]}
                     </span>
-                    <span>
+                    <span className="inline-flex items-center gap-1">
                       {p.isAI
                         ? `AI · ${getAIProfileShortLabel(seatDiff)}`
                         : isMine
                           ? '我'
                           : '茶客'}
+                      {!p.isAI && !p.isConnected && (
+                        <span className="rounded bg-[#3a1d1b] px-1 py-[0.5px] text-[9px] font-semibold text-[#eda09a]">
+                          离线中
+                        </span>
+                      )}
                     </span>
                   </div>
                   <div className="flex items-center gap-2.5">

@@ -76,3 +76,11 @@ async function startGame() {
 }
 
 void startGame();
+
+if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('/sw.js').catch(() => {
+      // 忽略预览沙盒或受限环境下的 Service Worker 注册失败
+    });
+  });
+}
